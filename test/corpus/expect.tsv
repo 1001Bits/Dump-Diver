@@ -55,3 +55,18 @@ standin-sf-crash-heap.ddsnap	crash	DDTestCulprit.dll	Low
 standin-sf-crash-stack.ddsnap	crash	DDTestCulprit.dll	Medium
 standin-sf-crash-abort.ddsnap	crash	DDTestCrtCulprit.dll	Medium
 standin-sf-crash-fastfail.ddsnap	crash	DDTestCulprit.dll	Medium
+# Fallout 4 1.11.240 stand-in scenarios (test/fo4_host.cpp + real DumpDiverFallout4.dll / Helper / WER + Buffout4 coexistence)
+standin-fo4-task-spin.ddsnap	main_thread_loop_in_game	DDTestCulprit.dll	Medium
+standin-fo4-engine-lock.ddsnap	engine_lock_wait	DDTestCulprit.dll	Medium
+standin-fo4-lock-left-held.ddsnap	lock_left_held	DDTestCulprit.dll	High
+standin-fo4-ba2-cut-short.ddsnap	archive_cut_short	-	-
+standin-fo4-engine-loop-record.ddsnap	main_thread_loop_in_game	-	-	Actor 0A000801
+standin-fo4-hidden-dialog.ddsnap	hidden_dialog	DDTestCulprit.dll	High
+standin-fo4-deadlock.ddsnap	deadlock	DDTestCulprit.dll	High
+standin-fo4-crash-av-plugin.ddsnap	crash	DDTestCulprit.dll	Medium
+standin-fo4-crash-with-buffout4.ddsnap	crash	DDTestCulprit.dll	Medium
+standin-fo4-crash-null-call.ddsnap	crash	DDTestCulprit.dll	Low
+standin-fo4-crash-heap.ddsnap	crash	DDTestCulprit.dll	Low
+standin-fo4-crash-stack.ddsnap	crash	DDTestCulprit.dll	Medium
+standin-fo4-crash-abort.ddsnap	crash	DDTestCrtCulprit.dll	Medium
+standin-fo4-crash-fastfail.ddsnap	crash	DDTestCulprit.dll	Medium

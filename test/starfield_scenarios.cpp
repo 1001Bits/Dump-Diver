@@ -32,6 +32,8 @@ namespace
         bool           noReport = false;
         const char*    json = nullptr;
         const char*    json2 = nullptr;
+        const wchar_t* loggerDll = nullptr;    // if set, copy DDTestCrashLogger.dll under this filename
+        const wchar_t* loggerMarker = nullptr; // marker file in out/ the companion crash logger must write
     };
 
     const Expectation kScenarios[] = {
@@ -57,6 +59,10 @@ namespace
         { L"sf-deadlock", "deadlock", "DDTestCulprit.dll", "High" },
         // Starfield crash: access violation in plugin
         { L"sf-crash-av-plugin", "crash", "DDTestCulprit.dll", "Medium", nullptr, false, "\"game\": \"Starfield\"" },
+        // Starfield crash-logger coexistence: Trainwreck.dll installed via SetUnhandledExceptionFilter must still fire!
+        { L"sf-crash-with-trainwreck", "crash", "DDTestCulprit.dll", "Medium", nullptr, false,
+          "Trainwreck.dll is loaded too and writes its own crash log after this report", nullptr,
+          L"Trainwreck.dll", L"trainwreck_log.txt" },
         // Starfield crash: null/invalid function pointer jump (RIP=0) called from plugin
         { L"sf-crash-null-call", "crash", "DDTestCulprit.dll", "Low", nullptr, false,
           "invalid function pointer called from DDTestCulprit.dll" },
@@ -132,6 +138,10 @@ namespace
         fs::copy_file(decoy, plugins / L"DDTestDecoy.dll");
         std::error_code crtError;
         fs::copy_file(fs::path(culprit).parent_path() / L"DDTestCrtCulprit.dll", plugins / L"DDTestCrtCulprit.dll", crtError);
+        if (e.loggerDll) {
+            std::error_code logError;
+            fs::copy_file(fs::path(culprit).parent_path() / L"DDTestCrashLogger.dll", plugins / e.loggerDll, logError);
+        }
         {
             std::wofstream ini(plugins / L"DumpDiver.ini");
             ini << L"[General]\nOutputDir=" << (root / L"out").wstring() << L"\n"
@@ -194,7 +204,12 @@ namespace
             ok = false;
         const bool jsonOk = !e.json || json.find(e.json) != std::string::npos;
         const bool json2Ok = !e.json2 || json.find(e.json2) != std::string::npos;
-        ok = ok && jsonOk && json2Ok;
+        bool       loggerOk = true;
+        if (e.loggerMarker) {
+            const std::string markerText = ReadFile(root / L"out" / e.loggerMarker);
+            loggerOk = markerText.find("CRASH_LOGGER_FIRED") != std::string::npos;
+        }
+        ok = ok && jsonOk && json2Ok && loggerOk;
 
         wprintf(L"[%s] %s: kind=%S suspect=%S (%S)%S\n", e.scenario, ok ? L"pass" : L"FAIL", kind.c_str(),
                 first.empty() ? "none" : first.c_str(), confidence.c_str(),
@@ -203,6 +218,8 @@ namespace
             wprintf(L"    the report lacks %S\n", e.json);
         if (!json2Ok)
             wprintf(L"    the report lacks %S\n", e.json2);
+        if (!loggerOk)
+            wprintf(L"    companion crash logger did NOT write %s\n", e.loggerMarker);
         if (!ok)
             wprintf(L"    report: %s\n", report.c_str());
 

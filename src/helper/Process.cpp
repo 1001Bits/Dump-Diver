@@ -281,9 +281,10 @@ namespace dd::helper
                            L"ssce5564.dll", L"libxess.dll", L"NRD.dll", L"NvLowLatencyVk.dll", L"DejaInsight.x64.dll",
                            L"libHttpClient.GDK.dll", L"XCurl.dll", L"amd_fidelityfx_dx12.dll", L"amd_fidelityfx_vk.dll",
                            L"amd_ags_x64.dll", L"ffx_fsr2_api_x64.dll",
-                           L"dstorage.dll", L"dstoragecore.dll", L"clang_rt.asan_dynamic-x86_64.dll" }) ||
+                           L"dstorage.dll", L"dstoragecore.dll", L"clang_rt.asan_dynamic-x86_64.dll",
+                           L"flexRelease_x64.dll", L"flexExtRelease_x64.dll" }) ||
             StartsWithI(name, L"GFSDK_") || StartsWithI(name, L"PhysX") || StartsWithI(name, L"sl.") ||
-            StartsWithI(name, L"nvngx_") || StartsWithI(name, L"ffx_"))
+            StartsWithI(name, L"nvngx_") || StartsWithI(name, L"ffx_") || StartsWithI(name, L"cudart64_"))
             return ModuleKind::kGameLibrary;
 
         wchar_t windowsDir[MAX_PATH]{};
@@ -325,7 +326,9 @@ namespace dd::helper
                               L"po3_SpellPerkItemDistributorVR.dll", L"SkyPatcherVR.dll", L"FLM.dll",
                               L"BaseObjectSwapperSF.dll", L"SF_BaseObjectSwapper.dll", L"RealTimeFormPatcher.dll",
                               L"SpellPerkItemDistributorSF.dll", L"KeywordItemDistributorSF.dll",
-                              L"FormListManipulatorSF.dll" });
+                              L"FormListManipulatorSF.dll",
+                              L"RobCo_Patcher.dll", L"SpellPerkItemDistributorF4.dll", L"BaseObjectSwapperF4.dll",
+                              L"KeywordItemDistributorF4.dll", L"FormListManipulatorF4.dll" });
     }
 
     // The runtime patchers that can set an NPC's face template (the rest add keywords, items or swap objects).

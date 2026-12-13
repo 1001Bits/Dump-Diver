@@ -1065,35 +1065,42 @@ namespace dd::helper
             }
         }
 
-        // Crash Logger's thread dump (its hotkey) pauses the game's threads one by one to write their stacks. When
+        bool IsCrashLoggerModule(const std::wstring& name)
+        {
+            return StartsWithI(name, L"CrashLogger") || EqualsI(name, L"Buffout4.dll") || EqualsI(name, L"Buffout4_NG.dll") ||
+                   EqualsI(name, L"Buffout4Redux.dll") || EqualsI(name, L"AddictolCrashLogger.dll") ||
+                   EqualsI(name, L"Trainwreck.dll") || EqualsI(name, L"SkyrimDiag.dll") ||
+                   EqualsI(name, L"StarfieldEngineFixes.dll");
+        }
+
+        // A crash logger's thread dump pauses the game's threads one by one to write their stacks. When
         // it pauses a thread that holds something it needs itself, it waits for ever and the paused threads with it.
-        // Seen as a thread running Crash Logger's code while other threads stay paused (suspended) after our samples.
+        // Seen as a thread running the crash logger's code while other threads stay paused (suspended) after our samples.
         bool Analyzer::CheckCrashLoggerDump(const ThreadSummary& main)
         {
             constexpr std::uint32_t kWaiting = 5, kSuspended = 5;  // KTHREAD_STATE Waiting, KWAIT_REASON Suspended
             int logger = -1;
-            for (std::size_t i = 0; i < s_.modules.size(); ++i) {
-                if (StartsWithI(s_.modules[i].name, L"CrashLogger"))
-                    logger = static_cast<int>(i);
-            }
-            if (logger < 0)
-                return false;
             const ThreadData* dumper = nullptr;
-            for (const auto& t : s_.threads) {
-                if (t.tid == main.tid || t.samples.empty())
+            for (std::size_t i = 0; i < s_.modules.size() && !dumper; ++i) {
+                if (!IsCrashLoggerModule(s_.modules[i].name))
                     continue;
-                std::size_t hits = 0;
-                for (const auto& sample : t.samples) {
-                    if (std::any_of(sample.frames.begin(), sample.frames.end(),
-                                    [&](std::uint64_t a) { return s_.ModuleAt(a) == logger; }))
-                        ++hits;
-                }
-                if (hits * 2 >= t.samples.size()) {
-                    dumper = &t;
-                    break;
+                for (const auto& t : s_.threads) {
+                    if (t.tid == main.tid || t.samples.empty())
+                        continue;
+                    std::size_t hits = 0;
+                    for (const auto& sample : t.samples) {
+                        if (std::any_of(sample.frames.begin(), sample.frames.end(),
+                                        [&](std::uint64_t a) { return s_.ModuleAt(a) == static_cast<int>(i); }))
+                            ++hits;
+                    }
+                    if (hits * 2 >= t.samples.size()) {
+                        logger = static_cast<int>(i);
+                        dumper = &t;
+                        break;
+                    }
                 }
             }
-            if (!dumper)
+            if (logger < 0 || !dumper)
                 return false;
             std::size_t suspended = 0;
             bool        mainSuspended = false;
@@ -1107,17 +1114,23 @@ namespace dd::helper
                 return false;
             const ThreadSummary* ds = Summary(dumper->tid);
             const bool           dumperStuck = ds && !ds->running;
+            const std::wstring   loggerTitle =
+                StartsWithI(s_.modules[static_cast<std::size_t>(logger)].name, L"CrashLogger")
+                    ? L"Crash Logger"
+                    : s_.modules[static_cast<std::size_t>(logger)].name;
             v_.kind = L"crash_logger_thread_dump";
-            v_.title = L"Crash Logger's thread dump froze the game";
+            v_.title = Format(L"%s's thread dump froze the game", loggerTitle.c_str());
             Evidence(Format(L"%s runs %s's code while %zu thread(s) stay paused%s", ThreadLabel(dumper->tid).c_str(),
                             ModuleLabel(logger).c_str(), suspended, mainSuspended ? L", the main thread among them" : L""));
             AddSuspect(logger, mainSuspended && dumperStuck ? Confidence::kHigh : Confidence::kMedium,
                        L"its thread dump paused the game's threads to write their stacks and is stuck waiting");
-            v_.summary = L"Crash Logger's thread dump pauses the game's threads one by one to write their stacks. It got "
-                         L"stuck waiting for something a paused thread holds, so neither can go on. Your other mods are "
-                         L"not the cause of this freeze.";
-            v_.advice.push_back(L"Avoid Crash Logger's thread dump hotkey, or update Crash Logger. To look at a freeze, use "
-                                L"Dump Diver's manual report key (Ctrl+Shift+F10) instead.");
+            v_.summary = Format(L"%s's thread dump pauses the game's threads one by one to write their stacks. It got "
+                                L"stuck waiting for something a paused thread holds, so neither can go on. Your other mods are "
+                                L"not the cause of this freeze.",
+                                loggerTitle.c_str());
+            v_.advice.push_back(Format(L"Avoid %s's thread dump hotkey, or update %s. To look at a freeze, use "
+                                       L"Dump Diver's manual report key (Ctrl+Shift+F10) instead.",
+                                       loggerTitle.c_str(), loggerTitle.c_str()));
             return true;
         }
 
@@ -2251,6 +2264,11 @@ namespace dd::helper
                         inspectModule(s_.ModuleAt(ts->stack[i]));
                 }
             }
+            const bool weaponDebrisCrash =
+                nearest < 0 && !foundOnly && s_.game == Game::kFallout4 && faultModule >= 0 &&
+                (EqualsI(s_.modules[static_cast<std::size_t>(faultModule)].name, L"flexRelease_x64.dll") ||
+                 EqualsI(s_.modules[static_cast<std::size_t>(faultModule)].name, L"flexExtRelease_x64.dll") ||
+                 StartsWithI(s_.modules[static_cast<std::size_t>(faultModule)].name, L"cudart64_"));
             const bool directStorageCrash =
                 nearest < 0 && !foundOnly && faultModule >= 0 &&
                 (EqualsI(s_.modules[static_cast<std::size_t>(faultModule)].name, L"dstorage.dll") ||
@@ -2259,6 +2277,18 @@ namespace dd::helper
                 nearest < 0 && !foundOnly && faultModule >= 0 &&
                 (EqualsI(s_.modules[static_cast<std::size_t>(faultModule)].name, L"bink2w64.dll") ||
                  EqualsI(s_.modules[static_cast<std::size_t>(faultModule)].name, L"binkw64.dll"));
+
+            bool precombineObject = false;
+            if (s_.game == Game::kFallout4 && nearest < 0) {
+                auto isPrecombineClass = [](const std::wstring& cls) {
+                    return cls == L"BSMultiStreamInstanceTriShape" || cls == L"BSPreCulledObjects" ||
+                           cls == L"BGSCombinedCellGeometryDB" || ContainsI(cls, L"CombinedGeometry");
+                };
+                for (const auto& r : c.registers)
+                    precombineObject |= isPrecombineClass(r.className);
+                for (const auto& o : c.stackObjects)
+                    precombineObject |= isPrecombineClass(o.className);
+            }
 
             std::wstring activeLabel = !label.empty() ? label : callerLabel;
             if (activeLabel.empty() && ts && nearest < 0) {
@@ -2298,6 +2328,10 @@ namespace dd::helper
             } else if (graphicsCrash) {
                 explanation = L"The crash happened inside the graphics driver or Direct3D, with no gameplay mod on the crashing thread's "
                               L"stack: the cause is on the graphics side (driver, shader cache, overclock, or an upscaler / overlay).";
+            } else if (weaponDebrisCrash) {
+                explanation = Format(L"The crash happened inside NVIDIA Flex (%s), which Fallout 4 uses for Weapon Debris. "
+                                     L"This is a known crash on modern NVIDIA GPUs (RTX 20/30/40/50 series) and is not caused by a gameplay mod.",
+                                     s_.modules[static_cast<std::size_t>(faultModule)].name.c_str());
             } else if (directStorageCrash) {
                 explanation = L"The crash happened inside DirectStorage while streaming game data from disk, with no mod DLL on the stack.";
             } else if (binkCrash) {
@@ -2351,9 +2385,7 @@ namespace dd::helper
                 Evidence(Format(L"%s writes the minidump of this crash; Dump Diver wrote only this report", c.dumpOwner.c_str()));
             for (std::size_t i = 0; i < s_.modules.size(); ++i) {
                 const std::wstring& name = s_.modules[i].name;
-                if (!(EqualsI(name, L"CrashLogger.dll") || EqualsI(name, L"Buffout4.dll") || EqualsI(name, L"Buffout4Redux.dll") ||
-                      EqualsI(name, L"Trainwreck.dll") || EqualsI(name, L"SkyrimDiag.dll") || EqualsI(name, L"AddictolCrashLogger.dll") ||
-                      EqualsI(name, L"StarfieldEngineFixes.dll")))
+                if (!IsCrashLoggerModule(name))
                     continue;
                 switch (CrashLoggerSees(name, source)) {
                 case LoggerSees::kYes:
@@ -2395,10 +2427,21 @@ namespace dd::helper
                 v_.advice.push_back(s_.game == Game::kStarfield
                                         ? L"Delete %localappdata%\\Starfield\\Pipeline.cache to rebuild shaders, and test without ReShade / OptiScaler / Frame Generation / overlays."
                                         : L"Test without ENB / ReShade / upscalers / overlays.");
+            } else if (weaponDebrisCrash) {
+                v_.advice.push_back(L"Turn off Weapon Debris in Fallout 4's launcher settings, or install Weapon Debris Crash Fix.");
             } else if (directStorageCrash) {
                 v_.advice.push_back(L"Verify the game's files in Steam or the Xbox app to replace any damaged .ba2 archive, and make sure the game is installed on a healthy SSD.");
             } else if (binkCrash) {
                 v_.advice.push_back(L"Disable any intro-skip, main menu video, or .bk2 video replacer mod and test again.");
+            } else if (nearest < 0 && !foundOnly && s_.game == Game::kFallout4) {
+                if (activeLabel == L"precombined geometry thread" || precombineObject) {
+                    v_.advice.push_back(L"The crash involves Fallout 4 precombined geometry / previs data: check the load order of "
+                                        L"Previsibines Repair Pack (PRP) and any cell-editing or settlement-scrapping mods.");
+                } else if (activeLabel == L"physics (Havok)") {
+                    v_.advice.push_back(L"The crash is inside Havok physics: check recently added mesh, skeleton, ragdoll, or collision mods.");
+                } else if (activeLabel == L"audio thread") {
+                    v_.advice.push_back(L"The crash is inside Fallout 4's audio thread: test without sound or radio mods and update your audio drivers.");
+                }
             } else if (nearest < 0 && !foundOnly && s_.game == Game::kStarfield) {
                 if (activeLabel == L"archive index (BA2)" || activeLabel == L"texture streaming (BA2)" || activeLabel == kArchiveRefill) {
                     v_.advice.push_back(L"The crash is inside Starfield's BA2 archive loader: check for a corrupted or incompatible .ba2 archive, "
@@ -2419,10 +2462,16 @@ namespace dd::helper
             if (nearest < 0 && !v_.records.empty() && s_.game == Game::kStarfield) {
                 v_.advice.push_back(L"Check the records listed under Records involved in SF1Edit for missing masters, broken conditions, "
                                     L"or plugins removed mid-save.");
+            } else if (nearest < 0 && !v_.records.empty() && s_.game == Game::kFallout4) {
+                v_.advice.push_back(L"Check the records listed under Records involved in FO4Edit for missing masters, deleted references, "
+                                    L"or broken precombines.");
             }
             v_.advice.push_back(s_.game == Game::kStarfield
                                     ? L"If the game crashes at the same place again, test without the mods named here first. A crash "
                                       L"logger's log (Trainwreck, Starfield Engine Fixes) and the .dmp next to this report show the crash in more detail."
+                                : s_.game == Game::kFallout4
+                                    ? L"If the game crashes at the same place again, test without the mods named here first. A crash "
+                                      L"logger's log (Buffout 4, Addictol, Trainwreck) and the .dmp next to this report show the crash in more detail."
                                     : L"If the game crashes at the same place again, test without the mods named here first. A crash "
                                       L"logger's log (Crash Logger, Buffout 4, Trainwreck) and the .dmp next to this report show the crash in more detail.");
         }

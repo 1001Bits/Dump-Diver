@@ -457,12 +457,12 @@ namespace dd::helper
             }
         }
 
-        // Threads inside the game's read/write lock wait in most samples (Skyrim & Starfield; asleep or in WaitOnAddress):
-        // one more walk gives the register holding the lock pointer in that function (RDI on Skyrim; RBX in LockRead and
-        // R14 in LockWrite on Starfield), which is then read and judged.
+        // Threads inside the game's read/write lock wait in most samples (Skyrim, Fallout 4 & Starfield; asleep or in
+        // WaitOnAddress): one more walk gives the register holding the lock pointer in that function (RDI on Skyrim and
+        // Fallout 4; RBX in LockRead and R14 in LockWrite on Starfield), which is then read and judged.
         void FindLockWaits(HANDLE process, Snapshot& snapshot, const std::vector<SampledThread>& threads, StackWalker& walker)
         {
-            if (snapshot.game != Game::kSkyrim && snapshot.game != Game::kStarfield)
+            if (snapshot.game != Game::kSkyrim && snapshot.game != Game::kFallout4 && snapshot.game != Game::kStarfield)
                 return;
             const Module* exe = nullptr;
             for (const auto& m : snapshot.modules) {
@@ -1781,7 +1781,7 @@ namespace dd::helper
         public:
             std::wstring LoosePath(std::uint64_t object)
             {
-                if (snapshot_.game != Game::kSkyrim && snapshot_.game != Game::kStarfield)
+                if (snapshot_.game != Game::kSkyrim && snapshot_.game != Game::kFallout4 && snapshot_.game != Game::kStarfield)
                     return {};
                 std::wstring path;
                 for (std::uint64_t i = 0; i < 3; ++i) {
@@ -1799,7 +1799,10 @@ namespace dd::helper
             // keeps its handle 8 bytes in (the game's ReadFile wrapper reads it there).
             std::uint64_t LooseHandle(std::uint64_t object)
             {
-                return (snapshot_.game == Game::kSkyrim || snapshot_.game == Game::kStarfield) ? Pointer(object + LooseNamesAt() + 0x20) : 0;
+                return (snapshot_.game == Game::kSkyrim || snapshot_.game == Game::kFallout4 ||
+                        snapshot_.game == Game::kStarfield)
+                           ? Pointer(object + LooseNamesAt() + 0x20)
+                           : 0;
             }
 
         private:
@@ -1807,6 +1810,8 @@ namespace dd::helper
             {
                 if (snapshot_.game == Game::kStarfield)
                     return 0x18;
+                if (snapshot_.game == Game::kFallout4)
+                    return snapshot_.runtimeVersion >= PackVersion(1, 10, 980) ? 0x08 : 0x10;
                 return snapshot_.runtimeVersion >= PackVersion(1, 6, 0) ? 0x08 : 0x10;
             }
 
@@ -1859,7 +1864,7 @@ namespace dd::helper
         // against that size, since the game reads for ever past the end of an archive cut short.
         void DescribeFileReads(HANDLE process, Snapshot& snapshot)
         {
-            if (snapshot.game != Game::kSkyrim && snapshot.game != Game::kStarfield)
+            if (snapshot.game != Game::kSkyrim && snapshot.game != Game::kFallout4 && snapshot.game != Game::kStarfield)
                 return;
             constexpr std::size_t kMaxReads = 8;
             ObjectNamer           namer(process, snapshot);

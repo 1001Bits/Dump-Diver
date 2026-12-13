@@ -2929,6 +2929,178 @@ void StarfieldConfirmedReports()
     }
 }
 
+// --- Fallout 4 confirmed crash & freeze reports + cross-game crash-logger coexistence ---
+void Fallout4ConfirmedReports()
+{
+    std::printf("Fallout 4 confirmed crash & freeze reports + crash-logger coexistence\n");
+
+    const auto makeFo4 = [](std::uint32_t runtime = 0x010B0F00u) {
+        Snapshot s = BaseSnapshot();
+        s.game = Game::kFallout4;
+        s.runtimeVersion = runtime;
+        s.exePath = L"C:\\Games\\Fallout 4\\Fallout4.exe";
+        s.modules[0].name = L"Fallout4.exe";
+        s.modules[0].path = s.exePath;
+        s.modules[0].size = 0x6000000;
+        return s;
+    };
+
+    const auto topSuspect = [](const Snapshot& s, const Verdict& v) -> std::wstring {
+        return v.suspects.empty() ? L"" : s.modules[static_cast<std::size_t>(v.suspects.front().module)].name;
+    };
+
+    // 1. Fallout 4 1.10.163 & 1.11.240 lock labels + module classification + runtime patchers
+    {
+        CHECK(std::wstring(GameLabelAt(Game::kFallout4, 0x010A0A30u, 0x1B10940)) == L"wait to take a game read/write lock for reading");
+        CHECK(std::wstring(GameLabelAt(Game::kFallout4, 0x010A0A30u, 0x1B109C0)) == L"wait to take a game read/write lock for writing");
+        CHECK(std::wstring(GameLabelAt(Game::kFallout4, 0x010B0F00u, 0x1659410)) == L"wait to take a game read/write lock for reading");
+        CHECK(std::wstring(GameLabelAt(Game::kFallout4, 0x010B0F00u, 0x1659490)) == L"wait to take a game read/write lock for writing");
+
+        const std::wstring game = L"C:\\Games\\Fallout 4\\";
+        auto classify = [&](const wchar_t* name, const std::wstring& dir) {
+            Module m;
+            m.name = name;
+            m.path = dir + L"\\" + name;
+            m.base = 0x180000000;
+            return ClassifyModule(m, game, 0x140000000);
+        };
+        CHECK(classify(L"flexRelease_x64.dll", game) == ModuleKind::kGameLibrary);
+        CHECK(classify(L"flexExtRelease_x64.dll", game) == ModuleKind::kGameLibrary);
+        CHECK(classify(L"cudart64_75.dll", game) == ModuleKind::kGameLibrary);
+        CHECK(classify(L"d3d11.dll", game) == ModuleKind::kGraphicsInjector);
+        CHECK(IsRuntimeRecordPatcher(L"RobCo_Patcher.dll"));
+        CHECK(IsRuntimeRecordPatcher(L"SpellPerkItemDistributorF4.dll"));
+        CHECK(IsRuntimeRecordPatcher(L"BaseObjectSwapperF4.dll"));
+    }
+
+    // 2. NVIDIA Weapon Debris (flexRelease_x64.dll) crash on Fallout 4
+    {
+        Snapshot s = makeFo4();
+        s.reason = CaptureReason::kCrash;
+        const std::uint64_t kFlex = 0x7FF840000000ull, kBuffout = 0x7FF850000000ull;
+        s.modules.push_back(MakeModule(L"flexRelease_x64.dll", kFlex, ModuleKind::kGameLibrary));
+        s.modules.push_back(MakeModule(L"Buffout4.dll", kBuffout, ModuleKind::kPlugin));
+        s.crash.source = static_cast<std::uint32_t>(CrashSource::kUnhandled);
+        s.crash.threadId = 4;
+        s.crash.code = 0xC0000005u;
+        s.crash.address = kFlex + 0x12340;
+        s.crash.parameters = { 0, 0x18 };
+        s.threads = { MakeThread(4, { kFlex + 0x12340, kGame + 0x1D6C900 }, 0) };
+        const Verdict v = Analyze(s);
+        CHECK(v.kind == L"crash" && v.suspects.empty());
+        CHECK(v.summary.find(L"Weapon Debris") != std::wstring::npos);
+        CHECK(std::any_of(v.advice.begin(), v.advice.end(),
+                          [](const std::wstring& a) { return a.find(L"Weapon Debris Crash Fix") != std::wstring::npos; }));
+        CHECK(std::any_of(v.evidence.begin(), v.evidence.end(),
+                          [](const std::wstring& e) {
+                              return e.find(L"Buffout4.dll") != std::wstring::npos &&
+                                     e.find(L"writes its own crash log") != std::wstring::npos;
+                          }));
+    }
+
+    // 3. Fallout 4 F4SE plugin crash (F4FS.dll) with Buffout4_NG.dll coexistence
+    {
+        Snapshot s = makeFo4();
+        s.reason = CaptureReason::kCrash;
+        const std::uint64_t kF4fs = 0x7FFB5D290000ull, kBuffoutNg = 0x7FFB60000000ull;
+        s.modules.push_back(MakeModule(L"F4FS.dll", kF4fs, ModuleKind::kPlugin));
+        s.modules.push_back(MakeModule(L"Buffout4_NG.dll", kBuffoutNg, ModuleKind::kPlugin));
+        s.crash.source = static_cast<std::uint32_t>(CrashSource::kUnhandled);
+        s.crash.threadId = 4;
+        s.crash.code = 0xC0000005u;
+        s.crash.address = kF4fs + 0x4C7B91;
+        s.crash.parameters = { 0, 0x210 };
+        s.threads = { MakeThread(4, { kF4fs + 0x4C7B91, kGame + 0xC33300 }, 0) };
+        const Verdict v = Analyze(s);
+        CHECK(v.kind == L"crash" && topSuspect(s, v) == L"F4FS.dll" && v.suspects[0].confidence == Confidence::kMedium);
+        CHECK(std::any_of(v.evidence.begin(), v.evidence.end(),
+                          [](const std::wstring& e) { return e.find(L"Buffout4_NG.dll") != std::wstring::npos; }));
+    }
+
+    // 4. Fallout 4 Precombine crash (BSMultiStreamInstanceTriShape + TESObjectCELL) with AddictolCrashLogger.dll
+    {
+        Snapshot s = makeFo4();
+        s.reason = CaptureReason::kCrash;
+        s.modules.push_back(MakeModule(L"AddictolCrashLogger.dll", 0x7FFB61000000ull, ModuleKind::kPlugin));
+        s.crash.source = static_cast<std::uint32_t>(CrashSource::kUnhandled);
+        s.crash.threadId = 8;
+        s.crash.code = 0xC0000005u;
+        s.crash.address = kGame + 0x17D7BBC;
+        s.crash.parameters = { 0, 0x3F };
+        RegisterValue r;
+        r.name = L"R12";
+        r.value = 0x200001000ull;
+        r.className = L"BSMultiStreamInstanceTriShape";
+        r.objectName = L"\"DriedGrassLongObj02:0\"";
+        s.crash.registers.push_back(r);
+        FormInfo cell;
+        cell.formId = 0x0000E05Cu;
+        cell.className = L"TESObjectCELL";
+        cell.files = { L"Fallout4.esm", L"BrokenPrecombineMod.esp" };
+        s.forms.push_back(cell);
+        ThreadData worker = MakeThread(8, { kGame + 0x17D7BBC, kGame + 0x1687CF0 }, 0);
+        worker.forms.push_back({ 0, 20, 0x50 });
+        s.threads = { MakeThread(4, { kGame + 0xC31500 }, 0), worker };
+        const Verdict v = Analyze(s);
+        CHECK(v.kind == L"crash" && v.suspects.empty());
+        CHECK(!v.records.empty());
+        CHECK(std::any_of(v.advice.begin(), v.advice.end(),
+                          [](const std::wstring& a) { return a.find(L"Previsibines Repair Pack") != std::wstring::npos; }));
+        CHECK(std::any_of(v.advice.begin(), v.advice.end(),
+                          [](const std::wstring& a) { return a.find(L"FO4Edit") != std::wstring::npos; }));
+        CHECK(std::any_of(v.evidence.begin(), v.evidence.end(),
+                          [](const std::wstring& e) { return e.find(L"AddictolCrashLogger.dll") != std::wstring::npos; }));
+    }
+
+    // 5. Fallout 4 Buffout4.dll & Starfield Trainwreck.dll / StarfieldEngineFixes.dll thread dump deadlock
+    const struct
+    {
+        Game           game;
+        std::uint32_t  runtime;
+        const wchar_t* logger;
+    } kLoggerDumps[] = {
+        { Game::kFallout4, 0x010B0F00u, L"Buffout4.dll" },
+        { Game::kStarfield, 0x01100EC0u, L"Trainwreck.dll" },
+        { Game::kStarfield, 0x01100EC0u, L"StarfieldEngineFixes.dll" },
+    };
+    for (const auto& c : kLoggerDumps) {
+        Snapshot s = BaseSnapshot();
+        s.game = c.game;
+        s.runtimeVersion = c.runtime;
+        const std::uint64_t kLogger = 0x7FF870000000ull;
+        s.modules.push_back(MakeModule(c.logger, kLogger, ModuleKind::kPlugin));
+        ThreadData main = MakeThread(4, { kGame + 0x1000 }, 0);
+        main.state = 5;       // Waiting
+        main.waitReason = 5;  // Suspended
+        ThreadData dumper = MakeThread(8, { kUserWait, kLogger + 0x12340 }, 0);
+        s.threads = { main, dumper };
+        const Verdict v = Analyze(s);
+        CHECK(v.kind == L"crash_logger_thread_dump");
+        CHECK(topSuspect(s, v) == c.logger && v.suspects[0].confidence == Confidence::kHigh);
+    }
+
+    // 6. WER fast-fail with Buffout4_NG.dll: clearly states Buffout4_NG never sees WER fast fails
+    {
+        Snapshot s = makeFo4();
+        s.reason = CaptureReason::kCrash;
+        const std::uint64_t kBuffoutNg = 0x7FFB60000000ull, kBad = 0x7FFB70000000ull;
+        s.modules.push_back(MakeModule(L"Buffout4_NG.dll", kBuffoutNg, ModuleKind::kPlugin));
+        s.modules.push_back(MakeModule(L"BadMod.dll", kBad, ModuleKind::kPlugin));
+        s.crash.source = static_cast<std::uint32_t>(CrashSource::kWer);
+        s.crash.threadId = 8;
+        s.crash.code = 0xC0000409u;
+        s.crash.address = kBad + 0x2000;
+        s.threads = { MakeThread(4, { kGame + 0xC31500 }, 0), MakeThread(8, { kBad + 0x2000 }, 0) };
+        const Verdict v = Analyze(s);
+        CHECK(v.kind == L"crash" && topSuspect(s, v) == L"BadMod.dll");
+        CHECK(std::any_of(v.evidence.begin(), v.evidence.end(),
+                          [](const std::wstring& e) {
+                              return e.find(L"Buffout4_NG.dll") != std::wstring::npos &&
+                                     e.find(L"never sees this kind of crash") != std::wstring::npos;
+                          }));
+    }
+}
+
 int main()
 {
     MainBusyInPlugin();
@@ -2982,6 +3154,7 @@ int main()
     GameNamesFile();
     StarfieldSupport();
     StarfieldConfirmedReports();
+    Fallout4ConfirmedReports();
     std::printf("%d check(s) failed\n", g_failed);
     return g_failed ? 1 : 0;
 }

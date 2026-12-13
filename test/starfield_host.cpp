@@ -517,7 +517,7 @@ namespace
         } else if (g_scenario == L"sf-deadlock") {
             EnterCriticalSection(&g_engineCs);
             Export<void (*)()>(g_culprit, "Culprit_Deadlock")();
-        } else if (g_scenario == L"sf-crash-av-plugin") {
+        } else if (g_scenario == L"sf-crash-av-plugin" || g_scenario == L"sf-crash-with-trainwreck") {
             Export<void (*)()>(g_culprit, "Culprit_CrashAccessViolation")();
         } else if (g_scenario == L"sf-crash-null-call") {
             Export<void (*)()>(g_culprit, "Culprit_CrashNullCall")();
@@ -624,6 +624,13 @@ int wmain(int argc, wchar_t** argv)
     g_crtCulprit = LoadLibraryW((plugins / L"DDTestCrtCulprit.dll").c_str());
     if (!g_culprit || !g_decoy)
         return 6;
+    if (g_scenario == L"sf-crash-with-trainwreck") {
+        HMODULE logger = LoadLibraryW((plugins / L"Trainwreck.dll").c_str());
+        if (!logger)
+            return 7;
+        const fs::path marker = fs::path(self).parent_path() / L"out" / L"trainwreck_log.txt";
+        Export<void (*)(const wchar_t*)>(logger, "TestLogger_Install")(marker.c_str());
+    }
 
     const bool useSpin = g_scenario == L"sf-ce2-spinlock-wait";
     static HostApi api{ &g_taskInterface,

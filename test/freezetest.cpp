@@ -100,7 +100,7 @@ namespace
     }
 #endif
 
-#if defined(DD_GAME_SKYRIM) || defined(DD_GAME_STARFIELD)
+#if defined(DD_GAME_SKYRIM) || defined(DD_GAME_FALLOUT4) || defined(DD_GAME_STARFIELD)
     // freed-lock-stale: the object this DLL keeps using, and the one built in its memory after it was destroyed.
     struct StaleFormer
     {
@@ -151,6 +151,13 @@ namespace
 #if defined(DD_GAME_SKYRIM)
             offset = dd::plugin::AddressLibraryOffset(PluginDir(), g_runtime, write_ ? 66977 : 66976,
                                                       write_ ? 68234 : 68233, why);
+#elif defined(DD_GAME_FALLOUT4)
+            if (g_runtime == 0x010A0A30u)  // Fallout 4 1.10.163
+                offset = write_ ? 0x1B109B0u : 0x1B10930u;
+            else if (g_runtime == 0x010B0F00u)  // Fallout 4 1.11.240
+                offset = write_ ? 0x1659480u : 0x1659400u;
+            else
+                why = "unknown Fallout 4 runtime version";
 #elif defined(DD_GAME_STARFIELD)
             if (g_runtime == 0x01100EC0u)  // Starfield 1.16.236
                 offset = write_ ? 0x22CEA30u : 0x22CE9B0u;
@@ -428,7 +435,7 @@ namespace
                 Log((std::string("trigger: ") + mode).c_str());
                 g_tasks->AddTask(new TestTask(false, static_cast<DWORD>(seconds * 1000), std::string(mode) == "stall-spin"));
             }
-#if defined(DD_GAME_SKYRIM) || defined(DD_GAME_STARFIELD)
+#if defined(DD_GAME_SKYRIM) || defined(DD_GAME_FALLOUT4) || defined(DD_GAME_STARFIELD)
             for (const char* mode : { "freed-lock-read", "freed-lock-write", "freed-lock-stale" }) {
                 const fs::path trigger = folder / (std::string("ddfreeze.") + mode);
                 std::error_code ec;

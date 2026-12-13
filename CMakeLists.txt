@@ -174,6 +174,8 @@ target_link_options(DDTestCrtCulprit PRIVATE /DEBUG)
 set_property(TARGET DDTestCrtCulprit PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 add_library(DDTestDecoy SHARED test/decoy.cpp)
 target_compile_options(DDTestDecoy PRIVATE ${DD_OPTIONS})
+add_library(DDTestCrashLogger SHARED test/test_crash_logger.cpp)
+target_compile_options(DDTestCrashLogger PRIVATE ${DD_OPTIONS})
 add_executable(DumpDiverTestHost test/host.cpp)
 target_include_directories(DumpDiverTestHost PRIVATE src)
 target_compile_definitions(DumpDiverTestHost PRIVATE ${DD_DEFINES})
@@ -190,6 +192,14 @@ target_compile_options(DumpDiverStarfieldTestHost PRIVATE ${DD_OPTIONS})
 target_link_libraries(DumpDiverStarfieldTestHost PRIVATE user32 synchronization)
 set_target_properties(DumpDiverStarfieldTestHost PROPERTIES ENABLE_EXPORTS ON WIN32_EXECUTABLE ON)
 target_link_options(DumpDiverStarfieldTestHost PRIVATE /ENTRY:wmainCRTStartup)
+
+add_executable(DumpDiverFallout4TestHost test/fo4_host.cpp)
+target_include_directories(DumpDiverFallout4TestHost PRIVATE src)
+target_compile_definitions(DumpDiverFallout4TestHost PRIVATE ${DD_DEFINES})
+target_compile_options(DumpDiverFallout4TestHost PRIVATE ${DD_OPTIONS})
+target_link_libraries(DumpDiverFallout4TestHost PRIVATE user32)
+set_target_properties(DumpDiverFallout4TestHost PROPERTIES ENABLE_EXPORTS ON WIN32_EXECUTABLE ON)
+target_link_options(DumpDiverFallout4TestHost PRIVATE /ENTRY:wmainCRTStartup)
 
 # In-game freeze trigger for the lab runs (never packaged).
 function(dd_add_freeze_test target game_define folder)
@@ -218,8 +228,15 @@ add_executable(dd_starfield_scenarios test/starfield_scenarios.cpp)
 target_include_directories(dd_starfield_scenarios PRIVATE src)
 target_compile_definitions(dd_starfield_scenarios PRIVATE ${DD_DEFINES})
 target_compile_options(dd_starfield_scenarios PRIVATE ${DD_OPTIONS})
-add_dependencies(dd_starfield_scenarios DumpDiverStarfieldTestHost DDTestCulprit DDTestCrtCulprit DDTestDecoy DumpDiverStarfield
-                 DumpDiverHelperStarfield DumpDiverWerStarfield)
+add_dependencies(dd_starfield_scenarios DumpDiverStarfieldTestHost DDTestCulprit DDTestCrtCulprit DDTestDecoy DDTestCrashLogger
+                 DumpDiverStarfield DumpDiverHelperStarfield DumpDiverWerStarfield)
+
+add_executable(dd_fo4_scenarios test/fo4_scenarios.cpp)
+target_include_directories(dd_fo4_scenarios PRIVATE src)
+target_compile_definitions(dd_fo4_scenarios PRIVATE ${DD_DEFINES})
+target_compile_options(dd_fo4_scenarios PRIVATE ${DD_OPTIONS})
+add_dependencies(dd_fo4_scenarios DumpDiverFallout4TestHost DDTestCulprit DDTestCrtCulprit DDTestDecoy DDTestCrashLogger
+                 DumpDiverFallout4 DumpDiverHelperFallout4 DumpDiverWerFallout4)
 
 enable_testing()
 add_test(NAME analysis COMMAND dd_analysis_tests)
@@ -231,6 +248,9 @@ add_test(NAME scenarios
 add_test(NAME starfield_scenarios
     COMMAND dd_starfield_scenarios $<TARGET_FILE:DumpDiverStarfieldTestHost> $<TARGET_FILE:DumpDiverStarfield>
             $<TARGET_FILE:DumpDiverHelperStarfield> $<TARGET_FILE:DDTestCulprit> $<TARGET_FILE:DDTestDecoy>)
+add_test(NAME fo4_scenarios
+    COMMAND dd_fo4_scenarios $<TARGET_FILE:DumpDiverFallout4TestHost> $<TARGET_FILE:DumpDiverFallout4>
+            $<TARGET_FILE:DumpDiverHelperFallout4> $<TARGET_FILE:DDTestCulprit> $<TARGET_FILE:DDTestDecoy>)
 
 # --- release archives ---------------------------------------------------------------------
 

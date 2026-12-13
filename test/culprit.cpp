@@ -155,6 +155,41 @@ extern "C" __declspec(dllexport) __declspec(noinline) void Culprit_CrashNullCall
     g_sink = g_sink + 1;
 }
 
+// Fallout 4 (F4SE) equivalents: F4seTask (virtual destructor at slot 0, Run at slot 1) and kGameDataReady (type 10).
+namespace
+{
+    class F4LoopingTask
+    {
+    public:
+        virtual ~F4LoopingTask() = default;
+        virtual void Run() { g_api->EngineLoopForever(); }
+    };
+
+    __declspec(noinline) void LeakyF4seListener(void* message)
+    {
+        struct Message
+        {
+            const char*   sender;
+            std::uint32_t type;
+            std::uint32_t dataLen;
+            void*         data;
+        };
+        const auto* m = static_cast<const Message*>(message);
+        if (m->type == 10 && m->data != nullptr)  // xse::f4se::kGameDataReady
+            g_api->EngineLockAcquire(g_api->engineLock);
+    }
+}
+
+extern "C" __declspec(dllexport) void Culprit_QueueF4LoopingTask()
+{
+    g_api->tasks->AddTask(new F4LoopingTask());
+}
+
+extern "C" __declspec(dllexport) void Culprit_RegisterLeakyF4seListener()
+{
+    g_api->messaging->RegisterListener(2, "F4SE", &LeakyF4seListener);
+}
+
 // Called by the main thread while it holds the engine's critical section.
 extern "C" __declspec(dllexport) __declspec(noinline) void Culprit_Deadlock()
 {
