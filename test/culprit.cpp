@@ -4,7 +4,10 @@
 
 #include <windows.h>
 
+#include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 
 namespace
 {
@@ -113,6 +116,45 @@ extern "C" __declspec(dllexport) void Culprit_RegisterLeakyListener()
     g_api->messaging->RegisterListener(2, "SKSE", &LeakyListener);
 }
 
+// Starfield (SFSE) equivalents: permanent task (ITaskDelegate with Destroy), SFSE kPostDataLoad (type 2), and null function pointer jump.
+namespace
+{
+    class SfPermanentLoopTask
+    {
+    public:
+        virtual void Run() { g_api->EngineLoopForever(); }
+        virtual void Destroy() { delete this; }
+    };
+
+    __declspec(noinline) void LeakySfseListener(void* message)
+    {
+        struct Message
+        {
+            const char*   sender;
+            std::uint32_t type;
+        };
+        if (static_cast<Message*>(message)->type == 2)  // xse::sfse::kPostDataLoad
+            g_api->EngineLockAcquire(g_api->engineLock);
+    }
+}
+
+extern "C" __declspec(dllexport) void Culprit_QueueSfPermanentLoopingTask()
+{
+    g_api->tasks->AddUITask(new SfPermanentLoopTask());  // SFSE slot 2: AddPermanentTask
+}
+
+extern "C" __declspec(dllexport) void Culprit_RegisterLeakySfseListener()
+{
+    g_api->messaging->RegisterListener(2, "SFSE", &LeakySfseListener);
+}
+
+extern "C" __declspec(dllexport) __declspec(noinline) void Culprit_CrashNullCall()
+{
+    void (*volatile fn)() = nullptr;
+    fn();
+    g_sink = g_sink + 1;
+}
+
 // Called by the main thread while it holds the engine's critical section.
 extern "C" __declspec(dllexport) __declspec(noinline) void Culprit_Deadlock()
 {
@@ -129,6 +171,102 @@ extern "C" __declspec(dllexport) __declspec(noinline) void Culprit_ShowError()
     MessageBoxW(nullptr, L"DDTestCulprit requires version 2 of something.", L"DDTestCulprit", MB_OK | MB_ICONERROR);
     g_sink = g_sink + 1;
 }
+
+// --- crashes, one kind each (the crash scenarios) ------------------------------------------------------------------
+
+namespace
+{
+    __declspec(noinline) int Recurse(int depth)
+    {
+        volatile char pad[4096];
+        pad[0] = static_cast<char>(depth);
+        if (depth < 1000000000)
+            return Recurse(depth + 1) + pad[0];
+        return pad[0];
+    }
+
+    struct PureBase
+    {
+        PureBase() { CallPure(); }
+        virtual ~PureBase() = default;
+        __declspec(noinline) void CallPure() { Pure(); }  // in the base's constructor: the pure function itself runs
+        virtual void Pure() = 0;
+    };
+    struct PureDerived : PureBase
+    {
+        void Pure() override {}
+    };
+}
+
+extern "C" __declspec(dllexport) __declspec(noinline) void Culprit_CrashAccessViolation()
+{
+    *reinterpret_cast<volatile int*>(0x10) = 1;
+}
+
+// A stand-in for Havok's behavior node base: a class with this RTTI name keeps its name at +0x38.
+class hkbNode
+{
+public:
+    virtual ~hkbNode() = default;
+    char        pad[0x30]{};
+    const char* name = "TestNode";  // +0x38
+};
+
+namespace culprit
+{
+    // An object with RTTI that a register still points at when the crash happens (the report names its class, and
+    // through its hkbNode base, its name).
+    struct Widget : hkbNode
+    {
+        virtual int Value() const { return 7; }
+        volatile int* target = nullptr;
+    };
+    static_assert(offsetof(Widget, name) == 0x38);
+
+    Widget* volatile g_widget = nullptr;
+
+    // The object stays in a register across the virtual call, then its null target is written.
+    __declspec(noinline) void WriteThrough(Widget* widget) { *widget->target = widget->Value(); }
+}
+
+extern "C" __declspec(dllexport) __declspec(noinline) void Culprit_CrashOnObject()
+{
+    culprit::g_widget = new culprit::Widget;
+    culprit::WriteThrough(culprit::g_widget);
+}
+
+extern "C" __declspec(dllexport) __declspec(noinline) void Culprit_CrashHandled()
+{
+    __try {
+        *reinterpret_cast<volatile int*>(0x10) = 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+extern "C" __declspec(dllexport) __declspec(noinline) void Culprit_CrashHeap()
+{
+    HANDLE heap = HeapCreate(0, 0, 0);
+    HeapSetInformation(heap, HeapEnableTerminationOnCorruption, nullptr, 0);
+    void* block = HeapAlloc(heap, 0, 64);
+    HeapFree(heap, 0, block);
+    HeapFree(heap, 0, block);
+    HeapFree(heap, 0, block);
+}
+
+extern "C" __declspec(dllexport) __declspec(noinline) void Culprit_CrashStackOverflow() { Recurse(0); }
+
+extern "C" __declspec(dllexport) __declspec(noinline) void Culprit_CrashAbort() { abort(); }
+
+extern "C" __declspec(dllexport) __declspec(noinline) void Culprit_CrashPureCall() { PureDerived object; }
+
+extern "C" __declspec(dllexport) __declspec(noinline) void Culprit_CrashInvalidParameter()
+{
+    char        buffer[4]{};
+    const char* none = nullptr;
+    strcpy_s(buffer, sizeof(buffer), none);
+}
+
+extern "C" __declspec(dllexport) __declspec(noinline) void Culprit_CrashFastFail() { __fastfail(FAST_FAIL_INVALID_ARG); }
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
 {

@@ -1,4 +1,4 @@
-// Script extender entry points. One source, built once for SKSE and once for F4SE.
+// Script extender entry points. One source, built for SKSE, F4SE and SFSE.
 
 #include "plugin/LockWatch.h"
 #include "plugin/Plugin.h"
@@ -60,6 +60,42 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Query(const xse::Interface* sks
 extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const xse::Interface* skse)
 {
     return dd::plugin::Load(g_module, skse);
+}
+
+#elif defined(DD_GAME_STARFIELD)
+
+struct SFSEPluginVersionData
+{
+    std::uint32_t dataVersion;
+    std::uint32_t pluginVersion;
+    char          name[256];
+    char          author[256];
+    std::uint32_t addressIndependence;
+    std::uint32_t structureCompatibility;
+    std::uint32_t compatibleVersions[16];
+    std::uint32_t xseMinimum;
+    std::uint32_t reservedNonBreaking;
+    std::uint32_t reservedBreaking;
+};
+static_assert(sizeof(SFSEPluginVersionData) == 0x25C);
+
+// Runtime RTTI/PE scanning + optional Address Library v5 (graceful fallback), no game struct dependency.
+extern "C" __declspec(dllexport) SFSEPluginVersionData SFSEPlugin_Version = {
+    1,
+    kPluginVersion,
+    "DumpDiver",
+    "Asciimov",
+    (1u << 0) | (1u << 2),  // UsesSigScanning | AddressLibrary
+    1u << 0,                // HasNoStructUse (structure independent)
+    { 0 },
+    0,
+    0,
+    0,
+};
+
+extern "C" __declspec(dllexport) bool SFSEPlugin_Load(const xse::Interface* sfse)
+{
+    return dd::plugin::Load(g_module, sfse);
 }
 
 #else

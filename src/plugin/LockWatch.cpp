@@ -45,10 +45,19 @@ namespace dd::plugin
 
         thread_local bool t_ranHandler = false;  // this thread ran a wrapped message handler
 
-        // BSReadWriteLock { writer thread, count | 0x80000000 while written } and BSSpinLock
-        // { owner thread, count }. A writer flag with no count is the state an unlock in the wrong
-        // order leaves behind.
-        bool LooksHeld(std::uint32_t word) { return word != 0 && (word & 0x7FFFFFFFu) <= 0xFFFFu; }
+        // BSReadWriteLock and BSSpinLock held-state check.
+        // Skyrim/FO4: BSReadWriteLock sets bit 31 (0x80000000) for writers, count <= 0xFFFF; BSSpinLock counts 1..0xFFFF.
+        // Starfield (CE2): BSReadWriteLock uses bits 22..31 (0xFFC00000) for write count; BSSpinLock sets bit 16 (0x00010000).
+        bool LooksHeld(std::uint32_t word)
+        {
+#if defined(DD_GAME_STARFIELD)
+            if (word & 0xFFC00000u)
+                return true;
+            return (word & 0x80000000u) == 0 && (word & 0x00010000u) != 0;
+#else
+            return word != 0 && (word & 0x7FFFFFFFu) <= 0xFFFFu;
+#endif
+        }
 
         bool InRanges(const std::vector<Range>& ranges, std::uint64_t address, std::uint64_t size = 1)
         {
@@ -86,25 +95,42 @@ namespace dd::plugin
 
         bool LockShape(const std::uint8_t* body, std::size_t size)
         {
-            // bit r: the owner dword [r] is compared (39 /r, 3B /r) or loaded for a compare (8B /r)
+            // bit r (0..15): the owner dword [r] is compared (39 /r, 3B /r) or loaded for a compare (8B /r),
+            // with optional REX prefix (0x41 sets bit 3 for r8..r15, as Starfield's BSReadWriteLock::LockWrite uses r14).
             unsigned cmpRegs = 0;
             for (std::size_t k = 0; k + 1 < size; ++k) {
-                const std::uint8_t modrm = body[k + 1];
-                if ((body[k] == 0x39 || body[k] == 0x3B || body[k] == 0x8B) && (modrm & 0xC0) == 0x00 && (modrm & 7) != 4 &&
-                    (modrm & 7) != 5)
-                    cmpRegs |= 1u << (modrm & 7);
+                std::size_t op = k;
+                unsigned    rexB = 0;
+                if ((body[op] & 0xF0) == 0x40) {
+                    rexB = (body[op] & 1u) << 3;
+                    ++op;
+                    if (op + 1 >= size)
+                        break;
+                }
+                const std::uint8_t modrm = body[op + 1];
+                if ((body[op] == 0x39 || body[op] == 0x3B || body[op] == 0x8B) && (modrm & 0xC0) == 0x00 &&
+                    (modrm & 7) != 4 && (modrm & 7) != 5)
+                    cmpRegs |= 1u << ((modrm & 7u) | rexB);
             }
             if (!cmpRegs)
                 return false;
             for (std::size_t k = 0; k + 5 <= size; ++k) {
                 if (body[k] != 0xF0)
                     continue;
-                // lock cmpxchg dword [r+4], reg
-                if (body[k + 1] == 0x0F && body[k + 2] == 0xB1 && (body[k + 3] & 0xC0) == 0x40 && body[k + 4] == 4 &&
-                    (cmpRegs & (1u << (body[k + 3] & 7))))
+                std::size_t at = k + 1;
+                unsigned    rexB = 0;
+                if (at < size && (body[at] & 0xF0) == 0x40) {
+                    rexB = (body[at] & 1u) << 3;
+                    ++at;
+                }
+                // lock cmpxchg dword [r+4], reg  OR  lock xadd dword [r+4], reg
+                if (at + 4 <= size && body[at] == 0x0F && (body[at + 1] == 0xB1 || body[at + 1] == 0xC1) &&
+                    (body[at + 2] & 0xC0) == 0x40 && body[at + 3] == 4 &&
+                    (cmpRegs & (1u << ((body[at + 2] & 7u) | rexB))))
                     return true;
                 // lock inc dword [r+4]
-                if (body[k + 1] == 0xFF && (body[k + 2] & 0xF8) == 0x40 && body[k + 3] == 4 && (cmpRegs & (1u << (body[k + 2] & 7))))
+                if (at + 3 <= size && body[at] == 0xFF && (body[at + 1] & 0xF8) == 0x40 && body[at + 2] == 4 &&
+                    (cmpRegs & (1u << ((body[at + 1] & 7u) | rexB))))
                     return true;
             }
             return false;
@@ -146,7 +172,7 @@ namespace dd::plugin
                     if (code.start + i + 6 + static_cast<std::int64_t>(disp) != slot)
                         continue;
                     const RUNTIME_FUNCTION* f = functionOf(code.start + i);
-                    if (!f || f->EndAddress - f->BeginAddress > 0xC0)
+                    if (!f || f->EndAddress - f->BeginAddress > 0x100)
                         continue;
                     if (LockShape(base + f->BeginAddress, f->EndAddress - f->BeginAddress))
                         lockFunctions.push_back(g_exeBase + f->BeginAddress);

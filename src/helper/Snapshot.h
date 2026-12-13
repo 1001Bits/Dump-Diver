@@ -131,6 +131,9 @@ namespace dd::helper
         std::uint32_t        threadId = 0;
         bool                 cycle = false;
         std::vector<WctNode> nodes;  // nodes[0] is the thread itself
+        // Windows was asked twice, before and after the sample window: 1 = the same wait both times,
+        // 2 = it changed (it may be passing), 0 = asked once (older captures).
+        std::uint8_t         confirmed = 0;
     };
 
     struct Dialog
@@ -143,6 +146,131 @@ namespace dd::helper
     };
 
     // A lock held by another thread, found near a thread that sleeps in a retry loop.
+    // An error or warning the graphics driver (or Windows' display service) logged to the System event log
+    // while the game ran, such as a driver reset after a GPU timeout (Display 4101, nvlddmkm 153).
+    struct GpuDriverEvent
+    {
+        std::wstring  time;  // local time
+        std::wstring  provider;
+        std::uint32_t id = 0;
+        std::uint32_t level = 0;  // 1 critical, 2 error, 3 warning
+        double        secondsBefore = 0;  // before the capture
+        std::wstring  message;
+    };
+
+    // Video memory of one graphics card at the capture, from Windows' GPU memory counters (what Task Manager shows).
+    struct VideoMemory
+    {
+        std::wstring  adapter;            // e.g. "NVIDIA GeForce RTX 3070"
+        std::uint64_t dedicatedTotal = 0; // the card's own memory
+        std::uint64_t dedicatedUsed = 0;  // in use by every program
+        std::uint64_t gameDedicated = 0;  // in use by the game
+        std::uint64_t gameShared = 0;     // the game's graphics data kept in system memory instead
+    };
+
+    // A list of jobs in the game's own job system (BSJobs) that a thread waits for, read from memory: the game hands
+    // the jobs out to its job threads one by one, and the waiting thread goes on once each has run.
+    struct JobEntry
+    {
+        std::uint64_t function = 0;  // the code the job runs
+        std::uint64_t argument = 0;  // what it runs on
+        int           form = -1;     // the argument as a game record (index into forms), if it is one
+    };
+
+    struct JobListWait
+    {
+        std::uint32_t         threadId = 0;   // the thread waiting for the list
+        std::uint64_t         address = 0;
+        std::uint32_t         count = 0;      // jobs in the list
+        std::uint32_t         handedOut = 0;  // jobs given to a thread so far
+        std::uint32_t         stages = 0;
+        std::int64_t          pending = 0;    // jobs of the last stage not finished
+        std::uint64_t         generation = 0; // counts the list's runs: a list run again in between is not stuck
+        bool                  confirmed = false;  // the same a few seconds later
+        std::vector<JobEntry> notHandedOut;   // jobs no thread has taken (at most 16)
+        bool                       closed = false;  // the game's start step added its closing entry (a marker, not a job)
+        std::vector<std::uint64_t> jobCodes;        // the functions its jobs run (up to 8): finds the threads running them
+    };
+
+    // A thread inside the game's read/write lock wait (BSReadWriteLock::LockForRead / LockForWrite), and the lock it
+    // waits for, read from that function's own frame (it keeps the lock in RDI): exact even when the memory no longer
+    // holds a lock, and for a thread asleep between tries.
+    // Something in memory that still points at the object an overwritten lock sits in (or into it, up to the lock). Code
+    // that kept such a pointer after the game freed that object and reused the memory is the likeliest thing that wrote
+    // over the lock: its own data structures still hold the address.
+    enum class RefPlace : std::uint8_t
+    {
+        kHeap,    // somewhere in the heap
+        kStack,   // on a thread's stack
+        kModule,  // reached from a DLL's own global variables (directly, or through a container they hold)
+    };
+
+    struct LockReference
+    {
+        std::uint64_t address = 0;       // where the pointer is
+        std::uint64_t target = 0;        // the address it holds
+        RefPlace      place = RefPlace::kHeap;
+        std::uint32_t threadId = 0;      // kStack: whose stack
+        std::wstring  module;            // kModule: the DLL whose globals lead to it
+        std::uint64_t moduleOffset = 0;  // kModule: the global's offset in that DLL
+        std::wstring  how;               // kModule: "a pointer", "a std::vector", "a std::set or std::map", ...
+        std::wstring  heldAmong;         // the class most entries next to it (or in its container) point at, if any
+        std::uint32_t heldAmongCount = 0;
+    };
+
+    // A file a busy thread was reading at the capture (a BSResource::LooseFileStream on its stack or in a register;
+    // a .bsa archive when the game unpacks an archived file), with what is on disk (file version 14).
+    struct FileRead
+    {
+        std::uint32_t threadId = 0;
+        std::wstring  stream;            // the game's path: "Data\Skyrim - Textures5.bsa"
+        std::wstring  realPath;          // the file on disk (the mod manager's folder for a mod's file); empty: unknown
+        std::uint64_t fileSize = 0;
+        bool          archiveChecked = false;  // a .bsa whose contents list was read from disk
+        std::uint32_t entries = 0;
+        std::uint32_t pastEnd = 0;       // entries whose data runs past the end of the file: the archive is cut short
+        std::wstring  firstPastEnd;      // the first of them: "textures\architecture\solitude\swall01.dds"
+    };
+
+    struct LockWait
+    {
+        std::uint32_t threadId = 0;
+        std::uint64_t lockAddress = 0;
+        bool          forWrite = false;
+        double        share = 0;       // the thread's samples inside the wait
+        bool          readable = false;
+        std::uint64_t raw = 0;         // the lock's 8 bytes at capture: writer thread id, then the count word
+        bool          valid = false;   // they make sense as a lock
+
+        // When it is not a lock (filled by the capture's reference search, file version 9):
+        std::uint64_t              objectAddress = 0;  // the object the lock sits in, named by its RTTI (0: none found)
+        std::wstring               objectType;
+        std::vector<LockReference> references;         // the ones kept (the totals below count all)
+        std::uint32_t              moduleReferences = 0, heapReferences = 0, stackReferences = 0;
+        std::wstring               formerType;         // the class the memory most likely held before (from references)
+        std::uint32_t              formerTypeVotes = 0;
+        std::uint64_t              scannedBytes = 0;
+        std::uint32_t              scanMilliseconds = 0;
+        bool                       scanComplete = false;
+    };
+
+    // A job added to a game job list at the wrong moment, from the job list watch of a 1.0.3 test build (removed):
+    // kept only so its captures still load.
+    struct JobAddInfo
+    {
+        std::uint64_t              qpc = 0;
+        std::uint64_t              list = 0;  // the same address JobListWait::address reports
+        std::uint64_t              code = 0;
+        std::uint64_t              argument = 0;
+        std::uint64_t              generation = 0;
+        std::uint32_t              threadId = 0;       // the thread that added it
+        std::uint32_t              otherThreadId = 0;  // the thread filling the list in the same run (0: none)
+        std::uint32_t              index = 0;          // its place in the list (0 = first)
+        std::uint32_t              started = 0;        // 1: the list had already started
+        std::vector<std::uint64_t> frames;             // the adding code's stack, innermost first
+        std::uint64_t              otherCallSite = 0;  // the code that started the filling thread's run of adds
+    };
+
     struct LockHit
     {
         std::uint32_t waiterTid = 0;
@@ -154,6 +282,14 @@ namespace dd::helper
         std::wstring  foundIn;            // "RBX", "RSP+0x28"
         bool          ownerAlive = true;  // false: the owner thread has exited, nothing will release it
         bool          broken = false;     // writer flag with no count: unlocked in the wrong order
+        // BSReadWriteLock held for reading: it records no owner, so ownerTid is the first of the threads that
+        // hold the lock's address in a register (the likely holders).
+        bool                       readHeld = false;
+        std::vector<std::uint32_t> likelyHolders;
+        // The object a heap lock is a known member of (a mesh's vertex data lock: BSDynamicTriShape), read at
+        // capture: its class and its own name (a head mesh is named after its head part). Empty when not known.
+        std::wstring objectClass;
+        std::wstring objectName;
     };
 
     // From the game plugin: an engine lock a thread still held when a message handler returned or
@@ -194,6 +330,55 @@ namespace dd::helper
         kStartup,
         kManual,
         kEndlessLoading,
+        kCrash,      // the game crashed: one of its handlers or the WER module handed the crash over
+        kGameEnded,  // the game ended with an error code and nothing handed a crash over (file version 10)
+    };
+
+    // A register of the crashing thread at the crash, and what it pointed at (file version 11).
+    struct RegisterValue
+    {
+        std::wstring  name;  // "RAX"
+        std::uint64_t value = 0;
+        bool          readable = false;  // the memory it points at could be read
+        std::wstring  className;         // the class of the object it points at (its vtable's RTTI); empty: none
+        std::int32_t  classOffset = 0;   // where that vtable sits in the whole object (not 0: a base class part)
+        std::wstring  objectName;        // the object's own name: a behavior node's or scene graph object's name, or a
+                                         // game record's form ID and display name ("[0x00109910] \"Salmon\"")
+    };
+
+    // An object the crashing thread's stack points at, named by its RTTI (file version 11).
+    struct StackObject
+    {
+        std::uint32_t offset = 0;   // bytes above RSP
+        std::uint64_t address = 0;  // the value on the stack
+        std::wstring  className;
+        std::int32_t  classOffset = 0;
+        std::wstring  objectName;
+    };
+
+    // The crash a capture is about (kCrash), or how the game ended (kGameEnded).
+    struct CrashInfo
+    {
+        std::uint32_t              source = 0;  // CrashSource (Protocol.h)
+        std::uint32_t              threadId = 0;
+        std::uint32_t              code = 0;
+        std::uint64_t              address = 0;
+        std::vector<std::uint64_t> parameters;
+        std::uint32_t              crashWatch = 0;  // CrashWatch bits the plugin installed
+        std::uint32_t              errorMode = 0;   // the game's error mode (SEM_NOGPFAULTERRORBOX: no WER)
+        bool                       dumpSkipped = false;  // another tool writes the minidump of this crash
+        std::wstring               dumpOwner;
+        // kGameEnded:
+        std::uint32_t              exitCode = 0;
+        bool                       eventFound = false;  // Windows' Application log Event 1000 for this process
+        std::wstring               faultModule;
+        std::wstring               faultModuleVersion;
+        std::uint64_t              faultOffset = 0;
+        std::uint32_t              eventCode = 0;
+        std::wstring               localDump;  // a WER LocalDumps file for this crash, if one was written
+        std::vector<std::uint8_t>  instruction;   // kCrash: up to 16 code bytes at the crash address (file version 11)
+        std::vector<RegisterValue> registers;     // kCrash: the crashing thread's registers (file version 11)
+        std::vector<StackObject>   stackObjects;  // kCrash: objects its stack points at, nearest first (file version 11)
     };
 
     struct Snapshot
@@ -230,8 +415,19 @@ namespace dd::helper
         std::vector<EventRecord>  events;
         std::vector<FormInfo>     forms;
         std::vector<LockRecordInfo> lockRecords;
+        std::vector<GpuDriverEvent> gpuEvents;  // newest first
+        std::vector<VideoMemory>    videoMemory;  // cards the game uses, most used first
+        std::vector<JobListWait>    jobLists;     // game job lists that threads wait for
+        std::uint32_t               jobWatch = 0;  // test-build captures only (the job list watch was removed)
+        std::vector<JobAddInfo>     jobAdds;       // test-build captures only
+        std::vector<LockWait>       lockWaits;     // threads in the game's lock wait, with the lock they wait for
+        CrashInfo                   crash;         // kCrash and kGameEnded captures
+        std::vector<FileRead>       fileReads;     // files busy threads were reading (freeze captures)
 
         std::map<std::uint64_t, std::wstring> symbols;       // address -> "module!function+0x12"
+        // Game code -> "Class::Function+0x12" from the GameNames file for this build, shown in the text report only; the
+        // analysis keeps the plain "SkyrimSE.exe+0x..." of symbols (file version 11).
+        std::map<std::uint64_t, std::wstring> gameFunctions;
         std::map<std::uint64_t, bool>         gpuPollSites;  // return address in the game -> polls a GPU query
 
         int ModuleAt(std::uint64_t address) const

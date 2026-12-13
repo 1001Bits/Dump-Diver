@@ -9,7 +9,7 @@
 namespace dd
 {
     inline constexpr std::uint32_t kMagic = 0x31564444;  // "DDV1"
-    inline constexpr std::uint32_t kProtocolVersion = 4;
+    inline constexpr std::uint32_t kProtocolVersion = 7;
     inline constexpr wchar_t       kMappingPrefix[] = L"Local\\DumpDiver.";
 
     enum class Game : std::uint32_t
@@ -17,6 +17,7 @@ namespace dd
         kUnknown = 0,
         kSkyrim = 1,
         kFallout4 = 2,
+        kStarfield = 3,
     };
 
     enum StateFlag : std::uint32_t
@@ -66,7 +67,7 @@ namespace dd
         volatile std::uint64_t callerAddress;  // return address of the AddTask call that queued it
         volatile std::uint64_t queuedQpc;
         volatile std::uint64_t completed;
-        volatile std::uint32_t kind;  // 0 = AddTask, 1 = AddUITask
+        volatile std::uint32_t kind;  // 0 = AddTask, 1 = AddUITask (Skyrim/FO4), 2 = AddPermanentTask (SFSE)
         volatile std::uint32_t depth;
     };
     static_assert(sizeof(TaskSlot) == 56);
@@ -89,6 +90,7 @@ namespace dd
         std::uint32_t loadingScreenSeconds;   // a loading screen up longer than this is endless
         std::uint32_t loadingScreenAdaptive;  // 1: the limit grows to 3x the longest loading screen seen
         std::uint32_t freezePrompt;           // 1: after a freeze report, ask whether to quit and open it
+        std::uint32_t crashPrompt;            // 1: once a crashed game has closed, ask whether to open the crash report
         wchar_t       outputDir[520];
     };
 
@@ -115,9 +117,67 @@ namespace dd
     };
     static_assert(sizeof(LockRecord) == 40);
 
+    // A crash caught in the game (the first vectored handler, the unhandled-exception filter, the C runtime's error
+    // handlers) or by Dump Diver's WER module in WerFault.exe: the faulting thread's exception and registers, so the
+    // helper can write the dump from outside. The writer claims a free slot (state 0 -> 1), fills it, marks it ready (2),
+    // signals kCrashEventPrefix<pid> and waits a bounded time on kCrashDonePrefix<pid>.<slot>, which the helper sets once
+    // the dump is written. The helper only reads this memory.
+    enum class CrashSource : std::uint32_t
+    {
+        kNone = 0,
+        kVectored = 1,          // heap corruption or a stack overflow, seen by the first vectored handler
+        kUnhandled = 2,         // an exception no handler took, before any crash logger's top-level filter
+        kAbort = 3,             // the C runtime's abort (std::terminate included)
+        kPureCall = 4,          // a pure virtual function was called
+        kInvalidParameter = 5,  // a C runtime function was given an invalid parameter
+        kWer = 6,               // Windows Error Reporting: a fast fail, which no handler in the game ever sees
+    };
+
+    enum CrashWatch : std::uint32_t
+    {
+        kCrashWatch_Vectored = 1u << 0,
+        kCrashWatch_Unhandled = 1u << 1,
+        kCrashWatch_Abort = 1u << 2,
+        kCrashWatch_PureCall = 1u << 3,
+        kCrashWatch_InvalidParameter = 1u << 4,
+        kCrashWatch_Wer = 1u << 5,
+    };
+
+    struct CrashRecord  // EXCEPTION_RECORD without its chain pointer
+    {
+        std::uint32_t code;
+        std::uint32_t flags;
+        std::uint64_t address;
+        std::uint32_t parameterCount;
+        std::uint32_t reserved;
+        std::uint64_t parameters[15];
+    };
+    static_assert(sizeof(CrashRecord) == 144);
+
+    inline constexpr std::uint32_t kCrashContextBytes = 1232;  // sizeof(CONTEXT) on x64
+
+    struct CrashSlot
+    {
+        volatile std::uint32_t state;  // 0 free, 1 being written, 2 ready for the helper
+        std::uint32_t          threadId;
+        std::uint32_t          source;  // CrashSource
+        std::uint32_t          reserved;
+        std::uint64_t          qpc;
+        std::uint64_t          reserved2;
+        CrashRecord            record;
+        alignas(16) std::uint8_t context[kCrashContextBytes];
+    };
+    static_assert(sizeof(CrashSlot) == 32 + 144 + kCrashContextBytes);
+
     inline constexpr std::uint32_t kTaskSlots = 64;
     inline constexpr std::uint32_t kEventCount = 512;
     inline constexpr std::uint32_t kLockRecords = 32;
+    inline constexpr std::uint32_t kCrashSlots = 4;
+    inline constexpr wchar_t       kCrashEventPrefix[] = L"Local\\DumpDiver.Crash.";      // + pid: a slot is ready
+    inline constexpr wchar_t       kCrashDonePrefix[] = L"Local\\DumpDiver.CrashDone.";   // + pid + "." + slot: dump written
+    inline constexpr wchar_t       kCrashCaptureMutexPrefix[] = L"Local\\CrashCapture.";  // + pid: one minidump per crash,
+                                                                                         // shared with Buffout 4 Redux
+
 
     struct Header
     {
@@ -128,7 +188,7 @@ namespace dd
         std::uint32_t pluginVersion;
         std::uint32_t runtimeVersion;  // packed the way the script extender reports it
         std::uint32_t processId;
-        std::uint32_t mainThreadId;  // the thread that loaded the plugin
+        std::uint32_t mainThreadId;  // the game window's thread once it exists (until then the thread that loaded the plugin)
         std::uint64_t qpcFrequency;
         std::uint64_t startQpc;
 
@@ -160,6 +220,13 @@ namespace dd
         volatile std::uint32_t lockWatch;        // bit 0: message handlers checked, bit 1: thread exits checked
         volatile std::uint32_t lockRecordCount;  // total written; the ring holds the first kLockRecords
         LockRecord             lockRecords[kLockRecords];
+
+        volatile std::uint32_t crashWatch;   // CrashWatch bits: what the plugin installed
+        volatile std::uint32_t errorMode;    // the game's error mode at load: SEM_NOGPFAULTERRORBOX turns WER off
+        volatile std::uint32_t crashClaims;  // slots claimed so far (a crash already handed over is not taken twice)
+        volatile std::uint32_t crashHoldMs;  // how long a crashing thread waits for the helper's dump
+        wchar_t                werModule[520];  // the WER module's real path, as registered for the current user
+        CrashSlot              crashes[kCrashSlots];
     };
 
     inline constexpr std::uint32_t PackVersion(std::uint32_t major, std::uint32_t minor, std::uint32_t build)

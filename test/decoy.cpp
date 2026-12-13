@@ -31,6 +31,31 @@ extern "C" __declspec(dllexport) __declspec(noinline) void Decoy_OnFrame(void (*
     g_frames = g_frames + 1;
 }
 
+// A crash tool's SIGABRT handler in the shared C runtime that calls the one it replaced, as Tullius CTD Logger's does:
+// on an abort its frame sits between the runtime and Dump Diver's handler, and it must not be blamed for the abort.
+namespace
+{
+    using AbortHandler = void(__cdecl*)(int);
+    AbortHandler      g_previousAbort = nullptr;
+    volatile unsigned g_aborts = 0;
+
+    __declspec(noinline) void __cdecl ChainedAbort(int signal)
+    {
+        if (g_previousAbort)
+            g_previousAbort(signal);
+        g_aborts = g_aborts + 1;
+    }
+}
+
+extern "C" __declspec(dllexport) void Decoy_ChainAbortHandler()
+{
+    using SignalFn = AbortHandler(__cdecl*)(int, AbortHandler);
+    const HMODULE runtime = GetModuleHandleW(L"ucrtbase.dll");
+    const auto    setSignal = runtime ? reinterpret_cast<SignalFn>(GetProcAddress(runtime, "signal")) : nullptr;
+    if (setSignal)
+        g_previousAbort = setSignal(22 /* SIGABRT */, &ChainedAbort);
+}
+
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
 {
     if (reason == DLL_PROCESS_ATTACH)

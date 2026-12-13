@@ -29,3 +29,29 @@ real-shot130-namelesscell.ddsnap	engine_wait	ScreenshotHelper.dll	Medium	TESObje
 real-gamma109-leftlock.ddsnap	lock_left_held	DynamicGamma.dll	High
 real-soulsy011-shoutlock.ddsnap	main_waits_in_plugin	SoulsyHUD.dll	High
 real-sp712cvs-bystanders.ddsnap	main_thread_loop_in_plugin	SkyPatcher.dll	Medium	Character 00013486
+# Fallout 4 OG 1.10.163 lab captures (DumpDiverFreezeTest.dll freezes on purpose)
+real-fo4og-taskspin.ddsnap	engine_wait	DumpDiverFreezeTest.dll	High
+real-fo4og-dialog.ddsnap	hidden_dialog	DumpDiverFreezeTest.dll	Medium
+real-fo4og-loading.ddsnap	endless_loading	-	-
+# Skyrim VR 1.4.15 lab captures (Faster Shadows, 2026-11-29): a task that holds SKSE's task queue lock, and a Papyrus stack dump that names no mod
+real-vr1415-sksetaskqueue.ddsnap	engine_wait	FasterShadows.dll	High
+real-vr1415-papyrusdump.ddsnap	engine_wait	-	-
+# Starfield 1.16.236 real in-game captures
+real-sf116236-taskspin.ddsnap	main_thread_loop_in_plugin	DumpDiverFreezeTest.dll	High
+real-sf116236-loading-stall.ddsnap	engine_wait	FasterLooseFilesSF.dll	Low	BGSLocation 0001295A
+# Starfield stand-in scenarios (test/starfield_host.cpp + real DumpDiverStarfield.dll / Helper / WER)
+standin-sf-permanent-task-spin.ddsnap	main_thread_loop_in_game	DDTestCulprit.dll	Medium
+standin-sf-ce2-rwlock-wait.ddsnap	engine_lock_wait	DDTestCulprit.dll	Medium
+standin-sf-ce2-spinlock-wait.ddsnap	engine_lock_wait	DDTestCulprit.dll	Medium
+standin-sf-ce2-lock-left-held.ddsnap	lock_left_held	DDTestCulprit.dll	High
+standin-sf-ba2-cut-short.ddsnap	archive_cut_short	-	-
+standin-sf-engine-loop-record.ddsnap	main_thread_loop_in_game	-	-	Actor 0A000801
+standin-sf-hidden-dialog.ddsnap	hidden_dialog	DDTestCulprit.dll	High
+standin-sf-deadlock.ddsnap	deadlock	DDTestCulprit.dll	High
+standin-sf-crash-av-plugin.ddsnap	crash	DDTestCulprit.dll	Medium
+standin-sf-crash-null-call.ddsnap	crash	DDTestCulprit.dll	Low
+standin-sf-crash-form-fullname.ddsnap	crash	-	-	Actor 0A000801
+standin-sf-crash-heap.ddsnap	crash	DDTestCulprit.dll	Low
+standin-sf-crash-stack.ddsnap	crash	DDTestCulprit.dll	Medium
+standin-sf-crash-abort.ddsnap	crash	DDTestCrtCulprit.dll	Medium
+standin-sf-crash-fastfail.ddsnap	crash	DDTestCulprit.dll	Medium

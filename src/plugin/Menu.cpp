@@ -64,10 +64,21 @@ namespace dd::plugin::menu
             const wchar_t* key;
             bool           value;
         };
-        StartupOption g_trackTasks{ L"General", L"TrackTasks", true };
-        StartupOption g_trackLocks{ L"General", L"TrackLocks", true };
-        StartupOption g_watchLoading{ L"General", L"WatchLoadingScreens", true };
-        std::atomic<bool> g_startupValues[3];
+        enum StartupIndex
+        {
+            kTrackTasks,
+            kTrackLocks,
+            kWatchLoading,
+            kCaptureCrashes,
+            kUseWer,
+            kStartupCount,
+        };
+        const StartupOption g_startupOptions[kStartupCount] = {
+            { L"General", L"TrackTasks", true },     { L"General", L"TrackLocks", true },
+            { L"General", L"WatchLoadingScreens", true }, { L"Crash", L"CaptureCrashes", true },
+            { L"Crash", L"UseWindowsErrorReporting", true },
+        };
+        std::atomic<bool> g_startupValues[kStartupCount];
 
         template <class F>
         bool Resolve(HMODULE module, const char* name, F& out)
@@ -160,9 +171,9 @@ namespace dd::plugin::menu
                 WriteInt(L"Freeze", L"WriteDump", h.writeDump, ok);
                 WriteInt(L"Freeze", L"KeepRecoveredStalls", h.keepRecovered, ok);
                 WriteInt(L"Freeze", L"MaxReports", h.maxReports, ok);
-                const StartupOption* options[] = { &g_trackTasks, &g_trackLocks, &g_watchLoading };
-                for (int i = 0; i < 3; ++i)
-                    WriteInt(options[i]->section, options[i]->key, g_startupValues[i].load() ? 1 : 0, ok);
+                WriteInt(L"Crash", L"CrashPrompt", h.crashPrompt, ok);
+                for (int i = 0; i < kStartupCount; ++i)
+                    WriteInt(g_startupOptions[i].section, g_startupOptions[i].key, g_startupValues[i].load() ? 1 : 0, ok);
                 if (ok != !g_saveFailed.load()) {
                     if (ok)
                         DD_LOG_INFO("menu: settings saved to DumpDiver.ini again");
@@ -208,8 +219,8 @@ namespace dd::plugin::menu
                       "After a freeze report, ask \"It looks like your game is frozen. Quit game and open freeze report?\" The question closes "
                       "by itself if the game comes back. Applies at once.");
                 Check("Write a .dmp file for mod authors##WriteDump", h.writeDump,
-                      "Writes a .dmp (about 1 MB) next to each freeze report; mod authors can open it in a debugger. The newest 5 are kept. "
-                      "Applies at once.");
+                      "Writes a .dmp (about 25 MB) next to each freeze and crash report; mod authors can open it in a "
+                      "debugger. The newest 5 are kept. Applies at once.");
                 Check("Also for stalls the game recovered from##KeepRecoveredStalls", h.keepRecovered,
                       "A stall the game came back from by itself always gets a report; this also writes its .dmp. Applies at once.");
                 Slider("Reports kept##MaxReports", h.maxReports, 5, 100, "%d",
@@ -227,14 +238,25 @@ namespace dd::plugin::menu
                 if (!g_hotkey.empty())
                     CallV(api.TextDisabledV, "Manual report key: %s (ManualHotkey in DumpDiver.ini, restart)", g_hotkey.c_str());
 
+                api.SeparatorText("Crashes");
+                CheckAtStartup("Catch crashes (restart)##CaptureCrashes", g_startupValues[kCaptureCrashes],
+                               "Writes a crash report when the game crashes, also for crashes crash loggers never see (heap corruption, "
+                               "a stack overflow, the C runtime's errors). Crash loggers you use keep working next to it. Applies after "
+                               "you restart the game.");
+                CheckAtStartup("Use Windows Error Reporting (restart)##UseWindowsErrorReporting", g_startupValues[kUseWer],
+                               "Lets Windows Error Reporting hand Dump Diver the crashes no handler in the game ever sees (a fast fail). "
+                               "Applies after you restart the game.");
+                Check("Ask to open the crash report##CrashPrompt", h.crashPrompt,
+                      "After the game has crashed and closed, ask whether to open the crash report. Applies at once.");
+
                 api.SeparatorText("Watching (restart)");
-                CheckAtStartup("Name the mod behind a stuck task (restart)##TrackTasks", g_startupValues[0],
+                CheckAtStartup("Name the mod behind a stuck task (restart)##TrackTasks", g_startupValues[kTrackTasks],
                                "Records which plugin queued each task the game runs, so a freeze inside a task names that plugin. "
                                "Applies after you restart the game.");
-                CheckAtStartup("Notice locks a mod leaves locked (restart)##TrackLocks", g_startupValues[1],
+                CheckAtStartup("Notice locks a mod leaves locked (restart)##TrackLocks", g_startupValues[kTrackLocks],
                                "Notices game locks a mod leaves locked, so a later freeze on that lock names the mod. Applies after you "
                                "restart the game.");
-                CheckAtStartup("Watch loading screens (restart)##WatchLoadingScreens", g_startupValues[2],
+                CheckAtStartup("Watch loading screens (restart)##WatchLoadingScreens", g_startupValues[kWatchLoading],
                                "Catches loading screens that never end. Applies after you restart the game.");
                 api.Spacing();
                 if (g_restartPending)
@@ -268,9 +290,9 @@ namespace dd::plugin::menu
         wchar_t hotkey[128]{};
         GetPrivateProfileStringW(L"Freeze", L"ManualHotkey", L"Ctrl+Shift+F10", hotkey, 128, g_ini.c_str());
         g_hotkey = shared->settings.hotkeyKey ? Utf8(hotkey) : std::string();
-        const StartupOption* options[] = { &g_trackTasks, &g_trackLocks, &g_watchLoading };
-        for (int i = 0; i < 3; ++i)
-            g_startupValues[i] = GetPrivateProfileIntW(options[i]->section, options[i]->key, options[i]->value ? 1 : 0, g_ini.c_str()) != 0;
+        for (int i = 0; i < kStartupCount; ++i)
+            g_startupValues[i] = GetPrivateProfileIntW(g_startupOptions[i].section, g_startupOptions[i].key,
+                                                       g_startupOptions[i].value ? 1 : 0, g_ini.c_str()) != 0;
 
         g_saveEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         if (!g_saveEvent)

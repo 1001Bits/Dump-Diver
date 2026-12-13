@@ -103,6 +103,9 @@ namespace dd::plugin
                 runAddress_(RunAddressOf(inner)),
                 caller_(reinterpret_cast<std::uint64_t>(caller)),
                 queuedQpc_(Qpc()),
+#if defined(DD_GAME_STARFIELD)
+                lastRunQpc_(queuedQpc_),
+#endif
                 kind_(kind)
             {}
 
@@ -116,6 +119,23 @@ namespace dd::plugin
             void Dispose() override
             {
                 inner_->Dispose();
+                delete this;
+            }
+#elif defined(DD_GAME_STARFIELD)
+            void Run() override
+            {
+                const std::uint64_t now = Qpc();
+                lastRunQpc_ = now;
+                // Permanent SFSE tasks are registered once at startup and run repeatedly;
+                // record lastRunQpc_ so queuedQpc isn't stale from startup.
+                const std::uint64_t qpc = (kind_ == 2) ? lastRunQpc_ : queuedQpc_;
+                RunScope scope({ now, runAddress_, caller_, qpc, kind_ });
+                inner_->Run();
+            }
+
+            void Destroy() override
+            {
+                inner_->Destroy();
                 delete this;
             }
 #else
@@ -133,6 +153,9 @@ namespace dd::plugin
             std::uint64_t runAddress_;
             std::uint64_t caller_;
             std::uint64_t queuedQpc_;
+#if defined(DD_GAME_STARFIELD)
+            std::uint64_t lastRunQpc_;
+#endif
             std::uint32_t kind_;
         };
 
@@ -154,7 +177,12 @@ namespace dd::plugin
 
         __declspec(noinline) void HookAddTask(void* task) { Forward(g_addTask, task, _ReturnAddress(), 0); }
 
+#if defined(DD_GAME_STARFIELD)
+        // SFSE slot 2 is AddPermanentTask (runs repeatedly every tick), not Skyrim's one-shot AddUITask.
+        __declspec(noinline) void HookAddPermanentTask(void* task) { Forward(g_addUITask, task, _ReturnAddress(), 2); }
+#else
         __declspec(noinline) void HookAddUITask(void* task) { Forward(g_addUITask, task, _ReturnAddress(), 1); }
+#endif
     }
 
     bool InitTasks(xse::TaskInterface* tasks)
@@ -177,7 +205,11 @@ namespace dd::plugin
             return false;
         }
         tasks->AddTask = &HookAddTask;
+#if defined(DD_GAME_STARFIELD)
+        tasks->AddUITask = &HookAddPermanentTask;
+#else
         tasks->AddUITask = &HookAddUITask;
+#endif
         VirtualProtect(&tasks->AddTask, sizeof(void*) * 2, old, &old);
         FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
         return true;

@@ -13,6 +13,12 @@ namespace dd::plugin
     // running tasks has closed.
     void CheckLoadingScreenClosed(std::uint64_t now);
 
+#if defined(DD_GAME_STARFIELD)
+    // Initializes Starfield's UI::IsMenuOpen("LoadingMenu") and UI+0x20 MenuOpenCloseEvent
+    // monitoring (called at kPostDataLoad or lazily once UI::Singleton is available).
+    void InitStarfieldLoadingUi();
+#endif
+
     struct VtableSearch
     {
         void** vtable = nullptr;

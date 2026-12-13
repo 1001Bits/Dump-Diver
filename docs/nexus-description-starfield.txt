@@ -1,0 +1,89 @@
+When Starfield freezes, there is no crash log: the game just stops, and you are left guessing which of your mods did it. Many crashes leave no crash log either. Dump Diver watches the game while you play and, the moment it freezes or crashes, finds out what went wrong and tries to pinpoint the mod that is responsible. When it cannot tell, it says so instead of blaming a mod at random.
+
+[size=4][b]What it catches[/b][/size]
+
+[list]
+[*][b]The game stops responding[/b] - no new frame for 10 seconds (2 minutes while a save or a loading screen loads).[/*]
+[*][b]An endless loading screen[/b] - the game still runs, but the loading screen never goes away. The limit grows with your load order: three times your longest loading screens (up to 15 minutes).[/*]
+[*][b]A start that never reaches the main menu[/b] - after 10 minutes.[/*]
+[*][b]A message box hidden behind the game[/b] - a mod that shows an error window the fullscreen game covers up, so the game waits for a click you cannot give.[/*]
+[*][b]A mod waiting for itself or leaving a lock held[/b] - a mod that locks an engine lock and never unlocks it, waits for that same lock, or deadlocks with another thread.[/*]
+[*][b]A mod stuck in a loop[/b] - a mod that keeps running its own code, or keeps the game busy with an SFSE task or background job that never finishes.[/*]
+[*][b]A broken record or cut-short .ba2 archive[/b] - lists the game records the stuck code was working on (which plugin defined each one and which last changed it), and catches truncated Starfield .ba2 archives down to the exact file that ran past the end.[/*]
+[*][b]A crash to desktop[/b] - including crashes that other crash loggers write nothing for: corrupted memory, a stack overflow, a jump to a null or invalid function pointer, a mod that aborts or calls into a freed object, and the crashes Windows ends at once before any crash logger sees them.[/*]
+[*][b]Anything else[/b] - press Ctrl+Shift+F10 at any moment for a report of what the game is doing right then.[/*]
+[/list]
+
+[size=4][b]When your game freezes[/b][/size]
+
+Dump Diver asks "It looks like your game is frozen. Quit game and open freeze report?" Choosing to quit closes the game and opens the report; if the game comes back by itself, the question goes away on its own. The window comes to the front even over a frozen fullscreen game (with a second monitor, on the screen the game does not cover). Ctrl+Q quits the frozen game and opens the report even while the game covers the window, and ending the game from Task Manager also opens the report.
+
+Normal slowdowns do not trigger false alerts: D3D12 shader compilation (any duration), heavy saves, long loading screens, quitting to desktop, and pausing the game in the background are all recognized and ignored.
+
+[size=4][b]When your game crashes[/b][/size]
+
+The game closes as it would anyway, but first Dump Diver's helper writes a crash report from outside the game, where the crash cannot get in its way. Once the game has closed, Dump Diver asks whether to open the crash report. A crash logger you already use (such as Trainwreck or Starfield Engine Fixes) keeps working and still writes its own log; the crash report tells you whether that logger writes a log for this kind of crash.
+
+[size=4][b]The reports[/b][/size]
+
+The reports are in [i]Documents\My Games\Starfield\SFSE\DumpDiver[/i]. They tell you in plain words:
+[list]
+[*]what the game was stuck on, or what kind of crash it was (including Starfield function names for 1.16.236 and 1.16.244),[/*]
+[*]which mods are suspects, each with a confidence: [b]High[/b] when the evidence ties the freeze or crash to that mod directly, [b]Medium[/b] for a strong link, [b]Low[/b] for a lead only,[/*]
+[*]which game records and plugins (ESM/ESP) or .ba2 archives the stuck or crashing code was working on,[/*]
+[*]whether the issue is in a graphics driver, DLSS Frame Generation, FSR3, Streamline, or full video memory rather than a mod,[/*]
+[*]what to try next.[/*]
+[/list]
+To report a freeze or a crash to a mod author, send them the .txt report and the .dmp file next to it (about 25 MB).
+
+[size=4][b]Accuracy and testing[/b][/size]
+
+Starfield uses the same analysis engine proven on the [url=https://www.nexusmods.com/skyrimspecialedition/mods/199309]Skyrim version[/url] (which named the right mod in 12 of 14 real fixed freezes and never blamed an innocent mod), extended for Creation Engine 2 and trained on 20 confirmed fixed Starfield crash and freeze classes.
+[list]
+[*]Tested across Starfield 1.16.236 captures and 16 live end-to-end Starfield freeze and crash reproductions (SFSE permanent tasks, CE2 read/write and spin locks, left-held locks, truncated .ba2 archives, Starfield records, hidden dialogs, deadlocks, access violations, null function pointer jumps, heap corruption, stack overflows, CRT aborts, and WER fast fails).[/*]
+[*]No innocent mod blamed - frame hooks, overlays, Windows Defender, GPU telemetry, and shader compilers are filtered out.[/*]
+[*]A freeze or crash it cannot tie to a mod is reported without a suspect, with advice on what to check.[/*]
+[*]A crash Starfield or a mod catches and recovers from is not a crash, and no report is written for it.[/*]
+[/list]
+
+[size=4][b]Performance[/b][/size]
+
+Dump Diver costs nothing in normal play. The game only sends a small sign of life ten times a second; the watching is done by a separate small program outside the game, using a fraction of a percent of one CPU core and around 11 MB of memory. Only when the game freezes or crashes does it look closer.
+
+[size=4][b]Settings[/b][/size]
+
+Everything works out of the box, crash reports included. The options are in [i]Data\SFSE\Plugins\DumpDiver.ini[/i] and are read when the game starts.
+[list]
+[*]FreezeSeconds: seconds without a new frame before the game counts as frozen (10).[/*]
+[*]LoadingSeconds: the same while a save or a loading screen loads (120).[/*]
+[*]LoadingScreenSeconds: a loading screen up longer than this is reported as endless (180, and it grows with your longest loading screens up to 15 minutes).[/*]
+[*]StartupSeconds: the same before the main menu (600).[/*]
+[*]WriteDump: also write the .dmp file for mod authors (1). The newest 5 are kept.[/*]
+[*]FreezePrompt: ask to quit and open the report after a freeze (1).[/*]
+[*]ManualHotkey: the key for a report at any moment (Ctrl+Shift+F10; none to turn it off).[/*]
+[*]MaxReports: the number of reports kept (20).[/*]
+[*]CaptureCrashes: also write a report when the game crashes (1).[/*]
+[*]UseWindowsErrorReporting: let Windows hand Dump Diver the crashes no crash logger inside the game ever sees (1). While the game runs, Dump Diver's small Windows Error Reporting module is listed for your user only and removed again afterwards. No administrator rights are needed.[/*]
+[*]CrashPrompt: ask to open the crash report once the crashed game has closed (1).[/*]
+[/list]
+
+[size=4][b]Requirements and compatibility[/b][/size]
+
+[list]
+[*][url=https://www.nexusmods.com/starfield/mods/106]Starfield Script Extender (SFSE)[/url]. No Address Library required ([url=https://www.nexusmods.com/starfield/mods/3256]Address Library for SFSE Plugins[/url] is optional and enables extra loading-screen UI checks).[/*]
+[*]Starfield 1.16.236 and 1.16.244 (bundled game function names for both builds; other SFSE builds still work without bundled names).[/*]
+[*]Works next to crash loggers such as Trainwreck and [url=https://www.nexusmods.com/starfield/mods/10457]Starfield Engine Fixes[/url], so you can keep the one you use.[/*]
+[*]Safe to install or uninstall in the middle of a playthrough. Dump Diver adds no plugin (ESM/ESP) and writes nothing into your saves.[/*]
+[*]Not detected: a game that keeps running normally but no longer reacts to your input.[/*]
+[/list]
+
+[size=4][b]Credits[/b][/size]
+
+[url=https://www.nexusmods.com/starfield/mods/10457]Starfield Engine Fixes[/url] - crash and freeze reports research
+[url=https://www.nexusmods.com/starfield/mods/3256]Address Library for SFSE Plugins[/url] (meh321) - game function addresses
+CommonLibSF and contributors - Starfield engine structure and function names
+[url=https://www.nexusmods.com/starfield/mods/106]SFSE[/url] (ianpatt and the SFSE team)
+
+[left][size=4][url=https://ko-fi.com/asciimods][img width=60]https://storage.ko-fi.com/cdn/cup-border.png[/img][/url][/size][/left]
+[size=4][url=https://discord.gg/Wz393uJ8Qh][img]https://img.icons8.com/color/48/discord-logo.png[/img][/url][/size]
+[url=https://github.com/1001Bits/Dump-Diver]Source[/url]

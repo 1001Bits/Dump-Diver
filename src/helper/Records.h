@@ -9,15 +9,18 @@
 
 namespace dd::helper
 {
-    // Offsets of the few game fields Dump Diver reads. TESForm's header is the same in both
-    // games; the rest differs per game and is checked before use (plugin names must look like
-    // plugin names), so a layout change yields no records rather than wrong ones.
+    // Offsets of the few game fields Dump Diver reads. They differ per game and are checked
+    // before use (plugin names must look like plugin names), so a layout change yields no
+    // records rather than wrong ones.
     struct GameLayout
     {
-        std::uint32_t fileName = 0;   // TESFile::fileName
-        std::uint32_t refBase = 0;    // TESObjectREFR::data.objectReference
-        std::uint32_t refCell = 0;    // TESObjectREFR::parentCell
-        std::uint32_t npcFace = 0;    // TESNPC::faceNPC (0 = not checked)
+        std::uint32_t formFileArray = 0x08;  // TESForm::sourceFiles
+        std::uint32_t formId = 0x14;         // TESForm::formID
+        std::uint32_t formType = 0x1A;       // TESForm::formType
+        std::uint32_t fileName = 0;          // TESFile::fileName
+        std::uint32_t refBase = 0;           // TESObjectREFR::data.objectReference
+        std::uint32_t refCell = 0;           // TESObjectREFR::parentCell
+        std::uint32_t npcFace = 0;           // TESNPC::faceNPC (0 = not checked)
     };
     GameLayout LayoutFor(Game game);
 
@@ -36,6 +39,10 @@ namespace dd::helper
             std::wstring name;
             bool         isForm = false;       // derives from TESForm
             bool         isReference = false;  // derives from TESObjectREFR
+            bool         isHavokNode = false;  // derives from hkbNode: a behavior graph node, named at +0x38
+            bool         isNamedNode = false;  // derives from NiObjectNET: a scene graph object, named at +0x10
+            std::int32_t fullName = -1;        // where its TESFullName part sits in the whole object (-1: none)
+            std::int32_t offset = 0;           // where this vtable sits in the whole object (0 for its primary vtable)
         };
 
         RttiReader(HANDLE process, std::uint64_t imageBase, std::uint64_t imageEnd) :

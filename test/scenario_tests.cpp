@@ -28,6 +28,9 @@ namespace
         const char*    record = nullptr;  // text expected under "records"
         bool           noReport = false;  // nothing may be captured
         const char*    mainStackEnd = nullptr;  // text the main thread's stack must reach (a full walk)
+        const wchar_t* hostScenario = nullptr;  // what the stand-in game does, when not the scenario's name
+        bool           grassCache = false;      // PrecacheGrass.txt next to the game: Dump Diver must stay off
+        const char*    json = nullptr;          // text the report's JSON must contain
     };
 
     const Expectation kScenarios[] = {
@@ -44,6 +47,34 @@ namespace
         { L"engine-loop-record", "main_thread_loop_in_game", nullptr, nullptr, "DDTestRecords.esp" },
         { L"plugin-loop-engine", "main_thread_loop_in_plugin", "DDTestCulprit.dll", "Medium", nullptr, false,
           "RtlUserThreadStart" },
+        // generating the grass cache looks like a freeze for hours: a freeze that would be reported, but with the
+        // grass cache trigger file next to the game nothing may run
+        { L"grass-precache", nullptr, nullptr, nullptr, nullptr, true, nullptr, L"busy-plugin", true },
+        // shaders compiled on worker threads while the main thread waits (Community Shaders): no capture while that goes
+        // on, however long; a main thread still stuck once the compile has ended is a freeze again
+        { L"shader-compile", nullptr, nullptr, nullptr, nullptr, true },
+        { L"shader-compile-then-freeze", "engine_wait", nullptr, nullptr },
+        // a loader thread reads for ever past the end of an archive cut short (a player's endless load at Solitude): the
+        // report names the archive and the first file in it that runs past its end
+        { L"archive-cut-short", "archive_cut_short", nullptr, nullptr, nullptr, false, nullptr, nullptr, false, "DDTestCut.bsa" },
+        // crashes: handed over by the plugin's handlers (or the WER module) and dumped from outside
+        { L"crash-av", "crash", "DDTestCulprit.dll", "Medium" },
+        // a register points at an object with RTTI at the crash: the report names its class
+        { L"crash-av-object", "crash", "DDTestCulprit.dll", "Medium", nullptr, false, nullptr, nullptr, false,
+          "\"class\": \"culprit::Widget\", \"object\": \"\\\"TestNode\\\"\"" },
+        { L"crash-av-main", "crash", "DDTestCulprit.dll", "Medium" },
+        { L"crash-heap", "crash", "DDTestCulprit.dll", "Low" },  // found by the heap's own check: only a lead
+        { L"crash-stack", "crash", "DDTestCulprit.dll", "Medium" },
+        { L"crash-abort", "crash", "DDTestCrtCulprit.dll", "Medium" },  // the shared C runtime's handlers
+        { L"crash-abort-chained", "crash", "DDTestCrtCulprit.dll", "Medium" },  // the decoy's handler calls Dump Diver's
+        { L"crash-purecall", "crash", "DDTestCrtCulprit.dll", "Medium" },
+        { L"crash-invalid-parameter", "crash", "DDTestCrtCulprit.dll", "Medium" },
+        { L"crash-abort-static", "crash", "DDTestCulprit.dll", "Medium" },  // a static runtime: only WER sees it
+        { L"crash-fastfail", "crash", "DDTestCulprit.dll", "Medium" },  // only Windows Error Reporting sees a fast fail
+        { L"crash-fastfail-nower", "game_ended", nullptr, nullptr },     // WER off: the exit code is all there is
+        { L"crash-two-threads", "crash", "DDTestCulprit.dll", "Medium" },
+        // an access violation the culprit handles itself is no crash
+        { L"crash-handled", nullptr, nullptr, nullptr, nullptr, true },
     };
 
     int Rank(const std::string& confidence)
@@ -98,19 +129,29 @@ namespace
         fs::copy_file(host, root / L"DumpDiverTestHost.exe");
         fs::copy_file(plugin, plugins / L"DumpDiver.dll");
         fs::copy_file(helper, plugins / L"DumpDiver" / L"DumpDiverHelper.exe");
+        std::error_code werError;
+        fs::copy_file(fs::path(helper).parent_path() / L"DumpDiverWer.dll", plugins / L"DumpDiver" / L"DumpDiverWer.dll", werError);
         fs::copy_file(culprit, plugins / L"DDTestCulprit.dll");
         std::error_code pdbError;
         fs::copy_file(fs::path(culprit).replace_extension(L".pdb"), plugins / L"DDTestCulprit.pdb", pdbError);
         fs::copy_file(decoy, plugins / L"DDTestDecoy.dll");
+        std::error_code crtError;
+        fs::copy_file(fs::path(culprit).parent_path() / L"DDTestCrtCulprit.dll", plugins / L"DDTestCrtCulprit.dll", crtError);
         {
             std::wofstream ini(plugins / L"DumpDiver.ini");
             ini << L"[General]\nOutputDir=" << (root / L"out").wstring() << L"\n"
-                << L"[Freeze]\nFreezeSeconds=3\nLoadingScreenSeconds=4\nSampleMilliseconds=1500\nSampleHz=40\nWriteDump=0\n"
-                << L"ManualHotkey=none\n";
+                << L"[Freeze]\nFreezeSeconds=3\nLoadingScreenSeconds=4\nSampleMilliseconds=1500\nSampleHz=40\n"
+                // DD_SCENARIO_DUMP=1 keeps the dumps (to check what goes in them)
+                << L"WriteDump=" << (GetEnvironmentVariableW(L"DD_SCENARIO_DUMP", nullptr, 0) ? L"1" : L"0") << L"\n"
+                << L"ManualHotkey=none\n"
+                << L"[Crash]\nCrashPrompt=0\n";
         }
 
         SetEnvironmentVariableW(L"DUMPDIVER_LOGDIR", (root / L"logs").c_str());
-        std::wstring        command = L"\"" + (root / L"DumpDiverTestHost.exe").wstring() + L"\" " + e.scenario;
+        if (e.grassCache)
+            std::ofstream(root / L"PrecacheGrass.txt") << "";
+        std::wstring        command = L"\"" + (root / L"DumpDiverTestHost.exe").wstring() + L"\" " +
+                               (e.hostScenario ? e.hostScenario : e.scenario);
         STARTUPINFOW        startup{ sizeof(startup) };
         startup.lpDesktop = const_cast<wchar_t*>(desktop);
         PROCESS_INFORMATION process{};
@@ -129,6 +170,15 @@ namespace
         CloseHandle(process.hThread);
         CloseHandle(process.hProcess);
 
+        if (e.noReport && e.grassCache) {
+            const std::string log = ReadFile(root / L"logs" / L"DumpDiver.log");
+            const bool        off = log.find("grass cache is being generated") != std::string::npos &&
+                             log.find("helper started") == std::string::npos;
+            const bool        ok = report.empty() && off;
+            wprintf(L"[%s] %s: %s, %s\n", e.scenario, ok ? L"pass" : L"FAIL", report.empty() ? L"no report" : L"unexpected report",
+                    off ? L"Dump Diver stayed off" : L"Dump Diver did NOT stay off");
+            return ok;
+        }
         if (e.noReport) {
             const std::string log = ReadFile(root / L"logs" / L"DumpDiver.log");
             const bool        watched = log.find("watching loading screens") != std::string::npos;
@@ -161,6 +211,8 @@ namespace
             ok = ok && recordBlock.find(e.record) != std::string::npos;
         if (suspectBlock.find("DDTestDecoy") != std::string::npos)
             ok = false;  // the decoy must never be a suspect
+        const bool jsonOk = !e.json || json.find(e.json) != std::string::npos;
+        ok = ok && jsonOk;
         bool stackOk = true;
         if (e.mainStackEnd) {
             const std::string mainTid = json.substr(json.find("\"main_thread\": ") + 15, 12);
@@ -176,6 +228,8 @@ namespace
                 e.record ? (recordBlock.find(e.record) != std::string::npos ? " record found" : " RECORD MISSING") : "");
         if (!stackOk)
             wprintf(L"    the main thread's stack stops early (no %S)\n", e.mainStackEnd);
+        if (!jsonOk)
+            wprintf(L"    the report lacks %S\n", e.json);
         if (!ok)
             wprintf(L"    report: %s\n", report.c_str());
         return ok;

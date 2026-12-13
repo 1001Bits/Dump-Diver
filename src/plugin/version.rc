@@ -5,6 +5,8 @@
 
 #if defined(DD_GAME_SKYRIM)
 #    define DD_DESCRIPTION "Dump Diver - freeze diagnostics for Skyrim (SKSE plugin)"
+#elif defined(DD_GAME_STARFIELD)
+#    define DD_DESCRIPTION "Dump Diver - freeze diagnostics for Starfield (SFSE plugin)"
 #else
 #    define DD_DESCRIPTION "Dump Diver - freeze diagnostics for Fallout 4 (F4SE plugin)"
 #endif

@@ -1,0 +1,147 @@
+{
+    "modName": "DumpDiver",
+    "displayName": "Dump Diver",
+    "minMcmVersion": 1,
+    "content": [
+        {
+            "text": "Dump Diver",
+            "type": "section"
+        },
+        {
+            "text": "Finds what a frozen game is waiting for and which mod is responsible. Reports go to Documents\\My Games\\Fallout4\\F4SE\\DumpDiver. Ctrl+Shift+F10 writes a report at any moment (ManualHotkey in Data\\F4SE\\Plugins\\DumpDiver.ini).",
+            "type": "text"
+        },
+        {
+            "type": "spacer"
+        },
+        {
+            "text": "Freeze detection",
+            "type": "section"
+        },
+        {
+            "id": "iFreezeSeconds:Freeze",
+            "text": "Frozen after (seconds)",
+            "type": "slider",
+            "help": "Seconds without a new frame before the game counts as frozen. Applies at once.",
+            "valueOptions": {
+                "min": 5,
+                "max": 60,
+                "step": 1,
+                "sourceType": "ModSettingInt"
+            }
+        },
+        {
+            "id": "iLoadingSeconds:Freeze",
+            "text": "Frozen after, while loading (seconds)",
+            "type": "slider",
+            "help": "The same while a save or a loading screen loads, which can take a while on a big load order. Applies at once.",
+            "valueOptions": {
+                "min": 30,
+                "max": 600,
+                "step": 10,
+                "sourceType": "ModSettingInt"
+            }
+        },
+        {
+            "id": "iLoadingScreenSeconds:Freeze",
+            "text": "Endless loading screen after (seconds)",
+            "type": "slider",
+            "help": "A loading screen up longer than this, while the game still runs, is reported as endless. Applies at once.",
+            "valueOptions": {
+                "min": 30,
+                "max": 900,
+                "step": 10,
+                "sourceType": "ModSettingInt"
+            }
+        },
+        {
+            "id": "bLoadingScreenAdaptive:Freeze",
+            "text": "Grow with your longest loading screen",
+            "type": "switcher",
+            "help": "Raises the endless loading screen limit to three times your longest loading screens (up to 15 minutes), so a slow load order is not reported. Applies at once.",
+            "valueOptions": {
+                "sourceType": "ModSettingBool"
+            }
+        },
+        {
+            "type": "spacer"
+        },
+        {
+            "text": "Reports",
+            "type": "section"
+        },
+        {
+            "id": "bFreezePrompt:Freeze",
+            "text": "Ask to quit and open the report",
+            "type": "switcher",
+            "help": "After a freeze report, ask \"It looks like your game is frozen. Quit game and open freeze report?\" The question closes by itself if the game comes back. Applies at once.",
+            "valueOptions": {
+                "sourceType": "ModSettingBool"
+            }
+        },
+        {
+            "id": "bWriteDump:Freeze",
+            "text": "Write a .dmp file for mod authors",
+            "type": "switcher",
+            "help": "Writes a .dmp (about 1 MB) next to each freeze report; mod authors can open it in a debugger. The newest 5 are kept. Applies at once.",
+            "valueOptions": {
+                "sourceType": "ModSettingBool"
+            }
+        },
+        {
+            "id": "bKeepRecoveredStalls:Freeze",
+            "text": "Also for stalls the game recovered from",
+            "type": "switcher",
+            "help": "A stall the game came back from by itself always gets a report; this also writes its .dmp. Applies at once.",
+            "valueOptions": {
+                "sourceType": "ModSettingBool"
+            }
+        },
+        {
+            "id": "iMaxReports:Freeze",
+            "text": "Reports kept",
+            "type": "slider",
+            "help": "The number of reports kept; older ones are deleted. Applies to the next report.",
+            "valueOptions": {
+                "min": 5,
+                "max": 100,
+                "step": 5,
+                "sourceType": "ModSettingInt"
+            }
+        },
+        {
+            "type": "spacer"
+        },
+        {
+            "text": "Watching (restart)",
+            "type": "section"
+        },
+        {
+            "id": "bTrackTasks:General",
+            "text": "Name the mod behind a stuck task (restart)",
+            "type": "switcher",
+            "help": "Records which plugin queued each task the game runs, so a freeze inside a task names that plugin. Applies after you restart the game.",
+            "valueOptions": {
+                "sourceType": "ModSettingBool"
+            }
+        },
+        {
+            "id": "bTrackLocks:General",
+            "text": "Notice locks a mod leaves locked (restart)",
+            "type": "switcher",
+            "help": "Notices game locks a mod leaves locked, so a later freeze on that lock names the mod. Applies after you restart the game.",
+            "valueOptions": {
+                "sourceType": "ModSettingBool"
+            }
+        },
+        {
+            "id": "bWatchLoadingScreens:General",
+            "text": "Watch loading screens (restart)",
+            "type": "switcher",
+            "help": "Catches loading screens that never end. Applies after you restart the game.",
+            "valueOptions": {
+                "sourceType": "ModSettingBool"
+            }
+        }
+    ]
+}

@@ -8,10 +8,12 @@
 
 #include "plugin/Plugin.h"
 
+#include "plugin/CrashCapture.h"
 #include "plugin/LoadingScreen.h"
 #include "plugin/LockWatch.h"
 #include "plugin/Log.h"
 #include "plugin/Menu.h"
+#include "plugin/StarfieldRuntime.h"
 #include "plugin/TaskTracking.h"
 
 #include <intrin.h>
@@ -36,6 +38,9 @@ namespace dd::plugin
 #if defined(DD_GAME_SKYRIM)
         constexpr Game           kGame = Game::kSkyrim;
         constexpr const wchar_t* kGameArg = L"skyrim";
+#elif defined(DD_GAME_STARFIELD)
+        constexpr Game           kGame = Game::kStarfield;
+        constexpr const wchar_t* kGameArg = L"starfield";
 #else
         constexpr Game           kGame = Game::kFallout4;
         constexpr const wchar_t* kGameArg = L"fallout4";
@@ -54,6 +59,7 @@ namespace dd::plugin
         Settings             g_settings;
         std::atomic<bool>    g_heartbeatQueued{ false };
         std::atomic<bool>    g_firstBeat{ true };
+        std::atomic<bool>    g_savePending{ false };  // Skyrim: SKSE says when a save starts, not when it ends
         xse::TaskInterface*  g_tasks = nullptr;
         fs::path             g_ini;
 
@@ -95,6 +101,9 @@ namespace dd::plugin
             else
                 game = L"Skyrim Special Edition";
             const wchar_t* loader = L"SKSE";
+#elif defined(DD_GAME_STARFIELD)
+            game = L"Starfield";
+            const wchar_t* loader = L"SFSE";
 #else
             game = EqualsI(exe.stem().native(), L"Fallout4VR") ? L"Fallout4VR" : L"Fallout4";
             const wchar_t* loader = L"F4SE";
@@ -182,27 +191,77 @@ namespace dd::plugin
             return key != 0;
         }
 
+        // Fallout 4: Mod Configuration Menu saves what the player changes on Dump Diver's page to
+        // Data\MCM\Settings\DumpDiver.ini; a value there wins over DumpDiver.ini. Empty on Skyrim.
+        fs::path g_mcmSaved;
+
+        // MCM's saved value for key, if it has one.
+        bool McmValue(const wchar_t* section, const wchar_t* mcmKey, std::uint32_t& value)
+        {
+            if (g_mcmSaved.empty() || !mcmKey)
+                return false;
+            wchar_t     text[32]{};
+            const DWORD n = GetPrivateProfileStringW(section, mcmKey, L"", text, 32, g_mcmSaved.c_str());
+            if (!n)
+                return false;
+            wchar_t* end = nullptr;
+            const unsigned long parsed = wcstoul(text, &end, 10);
+            if (end == text)
+                return false;
+            value = static_cast<std::uint32_t>(parsed);
+            return true;
+        }
+
+        // MCM's saved value, else DumpDiver.ini's, else the default.
+        std::uint32_t Setting(const fs::path& ini, const wchar_t* section, const wchar_t* key, const wchar_t* mcmKey,
+                              std::uint32_t fallback)
+        {
+            std::uint32_t value = 0;
+            return McmValue(section, mcmKey, value) ? value : IniInt(ini, section, key, fallback);
+        }
+
+        // Options the helper reads from shared memory on every pass, so a change applies at once.
+        struct LiveOption
+        {
+            const wchar_t*               key;
+            const wchar_t*               mcmKey;
+            std::uint32_t HelperSettings::*field;
+            std::uint32_t                fallback;
+            std::uint32_t                min;
+            std::uint32_t                max;
+        };
+        constexpr std::uint32_t kAny = 0xFFFFFFFFu;
+        constexpr LiveOption    kLiveOptions[] = {
+            { L"FreezeSeconds", L"iFreezeSeconds", &HelperSettings::freezeSeconds, 10, 3, 600 },
+            { L"LoadingSeconds", L"iLoadingSeconds", &HelperSettings::loadingSeconds, 120, 10, 3600 },
+            { L"LoadingScreenSeconds", L"iLoadingScreenSeconds", &HelperSettings::loadingScreenSeconds, 180, 1, 3600 },
+            { L"LoadingScreenAdaptive", L"bLoadingScreenAdaptive", &HelperSettings::loadingScreenAdaptive, 1, 0, kAny },
+            { L"FreezePrompt", L"bFreezePrompt", &HelperSettings::freezePrompt, 1, 0, kAny },
+            { L"WriteDump", L"bWriteDump", &HelperSettings::writeDump, 1, 0, kAny },
+            { L"KeepRecoveredStalls", L"bKeepRecoveredStalls", &HelperSettings::keepRecovered, 0, 0, kAny },
+            { L"MaxReports", L"iMaxReports", &HelperSettings::maxReports, 20, 1, 1000 },
+        };
+
+        std::uint32_t LiveValue(const fs::path& ini, const LiveOption& o)
+        {
+            return std::clamp<std::uint32_t>(Setting(ini, L"Freeze", o.key, o.mcmKey, o.fallback), o.min, o.max);
+        }
+
         void LoadSettings(const fs::path& ini, HelperSettings& helper, const fs::path& defaultOutput)
         {
             g_settings.startHelper = IniInt(ini, L"General", L"StartHelper", 1) != 0;
-            g_settings.trackTasks = IniInt(ini, L"General", L"TrackTasks", 1) != 0;
-            g_settings.trackLocks = IniInt(ini, L"General", L"TrackLocks", 1) != 0;
+            g_settings.trackTasks = Setting(ini, L"General", L"TrackTasks", L"bTrackTasks", 1) != 0;
+            g_settings.trackLocks = Setting(ini, L"General", L"TrackLocks", L"bTrackLocks", 1) != 0;
             g_settings.heartbeatMs = std::clamp<std::uint32_t>(IniInt(ini, L"General", L"HeartbeatMs", 100), 20, 1000);
 
-            helper.freezeSeconds = std::clamp<std::uint32_t>(IniInt(ini, L"Freeze", L"FreezeSeconds", 10), 3, 600);
-            helper.loadingSeconds = std::clamp<std::uint32_t>(IniInt(ini, L"Freeze", L"LoadingSeconds", 120), 10, 3600);
             helper.startupSeconds = std::clamp<std::uint32_t>(IniInt(ini, L"Freeze", L"StartupSeconds", 600), 60, 7200);
             helper.sampleMilliseconds =
                 std::clamp<std::uint32_t>(IniInt(ini, L"Freeze", L"SampleMilliseconds", 3000), 500, 20000);
             helper.sampleHz = std::clamp<std::uint32_t>(IniInt(ini, L"Freeze", L"SampleHz", 40), 5, 200);
-            helper.writeDump = IniInt(ini, L"Freeze", L"WriteDump", 1);
             helper.fullMemoryDump = IniInt(ini, L"Freeze", L"FullMemoryDump", 0);
-            helper.keepRecovered = IniInt(ini, L"Freeze", L"KeepRecoveredStalls", 0);
-            helper.freezePrompt = IniInt(ini, L"Freeze", L"FreezePrompt", 1);
-            helper.maxReports = std::clamp<std::uint32_t>(IniInt(ini, L"Freeze", L"MaxReports", 20), 1, 1000);
-            helper.loadingScreenSeconds =
-                std::clamp<std::uint32_t>(IniInt(ini, L"Freeze", L"LoadingScreenSeconds", 180), 1, 3600);
-            helper.loadingScreenAdaptive = IniInt(ini, L"Freeze", L"LoadingScreenAdaptive", 1);
+            helper.crashPrompt = IniInt(ini, L"Crash", L"CrashPrompt", 1) != 0;
+            for (const LiveOption& o : kLiveOptions)
+                helper.*o.field = LiveValue(ini, o);
 
             std::wstring hotkey = IniString(ini, L"Freeze", L"ManualHotkey");
             if (hotkey.empty())
@@ -225,6 +284,42 @@ namespace dd::plugin
                 output = ini.parent_path() / output;
             const std::wstring outputText = output.lexically_normal().wstring();
             wcsncpy_s(helper.outputDir, outputText.c_str(), _TRUNCATE);
+        }
+
+        // Write time and size: nothing is read again while neither changes.
+        std::uint64_t Stamp(const fs::path& file)
+        {
+            WIN32_FILE_ATTRIBUTE_DATA data{};
+            if (!GetFileAttributesExW(file.c_str(), GetFileExInfoStandard, &data))
+                return 0;
+            const std::uint64_t time =
+                (static_cast<std::uint64_t>(data.ftLastWriteTime.dwHighDateTime) << 32) | data.ftLastWriteTime.dwLowDateTime;
+            return time ^ (static_cast<std::uint64_t>(data.nFileSizeLow) << 1);
+        }
+
+        // Fallout 4: applies what the player changes on the MCM page (or in DumpDiver.ini) while the game runs. Two
+        // file checks a second on this thread; the files are read again only when one changed.
+        void WatchSettings(fs::path ini)
+        {
+            std::uint64_t seen[2] = { Stamp(g_mcmSaved), Stamp(ini) };
+            for (;;) {
+                Sleep(1000);
+                const std::uint64_t now[2] = { Stamp(g_mcmSaved), Stamp(ini) };
+                if (now[0] == seen[0] && now[1] == seen[1])
+                    continue;
+                seen[0] = now[0];
+                seen[1] = now[1];
+                if (!g_shared)
+                    continue;
+                for (const LiveOption& o : kLiveOptions) {
+                    auto&               field = g_shared->settings.*o.field;
+                    const std::uint32_t value = LiveValue(ini, o);
+                    if (value == field)
+                        continue;
+                    DD_LOG_INFO("setting %ls: %u -> %u", o.key, field, value);
+                    InterlockedExchange(reinterpret_cast<volatile LONG*>(&field), static_cast<LONG>(value));
+                }
+            }
         }
 
         bool CreateShared()
@@ -260,9 +355,15 @@ namespace dd::plugin
                 return;
             const std::uint64_t now = Qpc();
             CheckLoadingScreenClosed(now);
+#if defined(DD_GAME_STARFIELD)
+            PollStarfieldGameplayOptions(now);
+#endif
             g_shared->heartbeatQpc = now;
             g_shared->heartbeatThreadId = GetCurrentThreadId();
             g_shared->heartbeatCount = g_shared->heartbeatCount + 1;
+            // The main loop runs again, so the save it was writing is done.
+            if (g_savePending.exchange(false))
+                SetState(kState_Saving, false);
             if (g_firstBeat.exchange(false))
                 PushEvent(EventType::kFirstHeartbeat);
             g_heartbeatQueued.store(false);
@@ -274,12 +375,63 @@ namespace dd::plugin
             void Run() override { Beat(); }
 #if defined(DD_GAME_SKYRIM)
             void Dispose() override { delete this; }
+#elif defined(DD_GAME_STARFIELD)
+            void Destroy() override { delete this; }
 #endif
         };
 
+        struct OwnWindowSearch
+        {
+            DWORD pid = 0;
+            HWND  best = nullptr;
+            LONG  area = 0;
+        };
+
+        BOOL CALLBACK FindOwnWindow(HWND hwnd, LPARAM param)
+        {
+            auto* search = reinterpret_cast<OwnWindowSearch*>(param);
+            DWORD pid = 0;
+            GetWindowThreadProcessId(hwnd, &pid);
+            if (pid != search->pid || GetWindow(hwnd, GW_OWNER) || !IsWindowVisible(hwnd))
+                return TRUE;
+            wchar_t className[64]{};
+            GetClassNameW(hwnd, className, 64);
+            if (wcscmp(className, L"#32770") == 0)
+                return TRUE;  // a dialog, not the game window
+            RECT rect{};
+            GetWindowRect(hwnd, &rect);
+            const LONG area = (rect.right - rect.left) * (rect.bottom - rect.top);
+            if (!search->best || area > search->area) {
+                search->best = hwnd;
+                search->area = area;
+            }
+            return TRUE;
+        }
+
+        // The game's main thread is the one that owns its window. F4SE 0.6 (Fallout 4 1.10.163) loads plugins on a
+        // thread of its own that ends afterwards, so the thread seen at load is not always it: once the window
+        // exists, its thread is recorded instead. Checked with the heartbeat until then, never again after.
+        bool RecordMainThreadFromWindow()
+        {
+            OwnWindowSearch search{ GetCurrentProcessId() };
+            EnumWindows(&FindOwnWindow, reinterpret_cast<LPARAM>(&search));
+            const DWORD tid = search.best ? GetWindowThreadProcessId(search.best, nullptr) : 0;
+            if (!tid || !g_shared)
+                return false;
+            if (tid != g_shared->mainThreadId) {
+                DD_LOG_INFO("main thread: %lu (owns the game window), not %u (where the plugin was loaded)", tid,
+                            g_shared->mainThreadId);
+                InterlockedExchange(reinterpret_cast<volatile LONG*>(&g_shared->mainThreadId), static_cast<LONG>(tid));
+            }
+            return true;
+        }
+
         void HeartbeatLoop()
         {
+            bool mainKnown = false;
             for (;;) {
+                if (!mainKnown)
+                    mainKnown = RecordMainThreadFromWindow();
                 if (!g_heartbeatQueued.exchange(true)) {
                     auto* task = new (std::nothrow) HeartbeatTask();
                     if (!task || !QueueUntracked(task)) {
@@ -292,16 +444,7 @@ namespace dd::plugin
             }
         }
 
-        void SetState(std::uint32_t flag, bool on)
-        {
-            if (!g_shared)
-                return;
-            auto* flags = reinterpret_cast<volatile LONG*>(&g_shared->stateFlags);
-            if (on)
-                InterlockedOr(flags, static_cast<LONG>(flag));
-            else
-                InterlockedAnd(flags, ~static_cast<LONG>(flag));
-        }
+        // State flags helper is defined at namespace dd::plugin scope below.
 
         void OnMessage(xse::Message* message)
         {
@@ -312,6 +455,7 @@ namespace dd::plugin
             switch (message->type) {
             case m::kPostLoad:
                 PushEvent(EventType::kPostLoad);
+                RefreshCrashCapture();  // runtimes other plugins brought in
                 menu::Register(g_ini);  // after every plugin loaded, so SKSE Menu Framework is there if installed
                 break;
             case m::kInputLoaded:
@@ -334,10 +478,31 @@ namespace dd::plugin
                 PushEvent(EventType::kPostLoadGame, reinterpret_cast<std::uint64_t>(message->data) != 0);
                 break;
             case m::kSaveGame:
+                // A big save keeps the main thread busy for a while: the helper waits as long as it does for a load.
+                // SKSE sends no message when it ends; the next heartbeat clears it.
+                SetState(kState_Saving, true);
+                g_savePending.store(true);
                 PushEvent(EventType::kSaveGame);
                 break;
             case m::kDeleteGame:
                 PushEvent(EventType::kDeleteGame);
+                break;
+            default:
+                break;
+            }
+#elif defined(DD_GAME_STARFIELD)
+            namespace m = xse::sfse;
+            switch (message->type) {
+            case m::kPostLoad:
+                PushEvent(EventType::kPostLoad);
+                RefreshCrashCapture();  // runtimes other plugins brought in
+                InstallStarfieldSaveLoadHooks();
+                break;
+            case m::kPostDataLoad:
+                SetState(kState_DataLoaded, true);
+                PushEvent(EventType::kDataLoaded);
+                InitStarfieldLoadingUi();
+                OnStarfieldDataLoaded();
                 break;
             default:
                 break;
@@ -347,12 +512,14 @@ namespace dd::plugin
             switch (message->type) {
             case m::kPostLoad:
                 PushEvent(EventType::kPostLoad);
+                RefreshCrashCapture();  // runtimes other plugins brought in
                 break;
             case m::kInputLoaded:
                 PushEvent(EventType::kInputLoaded);
                 break;
             case m::kGameDataReady:
-                if (message->data && *static_cast<const bool*>(message->data)) {
+                // F4SE passes the flag itself in the pointer, (void*)isReady, not a pointer to it.
+                if ((reinterpret_cast<std::uintptr_t>(message->data) & 0xFF) != 0) {
                     SetState(kState_DataLoaded, true);
                     PushEvent(EventType::kDataLoaded);
                 }
@@ -413,7 +580,7 @@ namespace dd::plugin
             }
             g_shared->helperProcessId = process.dwProcessId;
             CloseHandle(process.hThread);
-            CloseHandle(process.hProcess);
+            SetCrashHelper(process.hProcess);  // kept open: a crashing thread stops waiting when the helper is gone
             PushEvent(EventType::kHelperStarted, process.dwProcessId);
             DD_LOG_INFO("helper started (pid %lu)", process.dwProcessId);
             return true;
@@ -475,6 +642,17 @@ namespace dd::plugin
 
     Header* Shared() { return g_shared; }
 
+    void SetState(std::uint32_t flag, bool on)
+    {
+        if (!g_shared)
+            return;
+        auto* flags = reinterpret_cast<volatile LONG*>(&g_shared->stateFlags);
+        if (on)
+            InterlockedOr(flags, static_cast<LONG>(flag));
+        else
+            InterlockedAnd(flags, ~static_cast<LONG>(flag));
+    }
+
     void PushEvent(EventType type, std::uint64_t a, std::uint64_t b)
     {
         if (!g_shared)
@@ -494,16 +672,44 @@ namespace dd::plugin
         const fs::path dll = ModulePath(module);
         const fs::path exe = ModulePath(nullptr);
         const fs::path logDir = LoaderLogDir(exe);
+#if defined(DD_GAME_STARFIELD)
+        LogOpen(logDir / L"Logs" / L"DumpDiver.log");
+#else
         LogOpen(logDir / L"DumpDiver.log");
+#endif
         DD_LOG_INFO("Dump Diver " DD_VERSION_STRING " (%s)", xse::kLoaderName);
         DD_LOG_INFO("game: %ls", exe.c_str());
 
+#if defined(DD_GAME_STARFIELD)
+        if (!loader) {
+            DD_LOG_INFO("not the game; nothing to do");
+            return true;
+        }
+        {
+            HMODULE pinned = nullptr;
+            if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                                    reinterpret_cast<LPCWSTR>(&Load), &pinned)) {
+                DD_LOG_WARN("failed to pin DumpDiver.dll (error %lu)", GetLastError());
+            }
+        }
+#else
         if (!loader || loader->isEditor) {
             DD_LOG_INFO("not the game; nothing to do");
             return true;
         }
+#endif
         const std::uint32_t runtime = loader->runtimeVersion;
         DD_LOG_INFO("runtime %u.%u.%u", runtime >> 24, (runtime >> 16) & 0xFF, (runtime >> 4) & 0xFFF);
+
+        // Generating the grass cache (No Grass In Objects and the tools that drive it: PrecacheGrass.txt next to the
+        // game) loads every cell for hours and looks frozen the whole time. Stay out of the way for that session.
+        for (const wchar_t* name : { L"PrecacheGrass.txt", L"PrecacheGrass.txt.txt" }) {
+            std::error_code ec;
+            if (fs::exists(exe.parent_path() / name, ec)) {
+                DD_LOG_INFO("%ls found: the grass cache is being generated, so Dump Diver stays off for this session", name);
+                return true;
+            }
+        }
 
         if (!CreateShared())
             return true;
@@ -511,6 +717,9 @@ namespace dd::plugin
 
         const fs::path ini = dll.parent_path() / L"DumpDiver.ini";
         g_ini = ini;
+#if defined(DD_GAME_FALLOUT4)
+        g_mcmSaved = exe.parent_path() / L"Data" / L"MCM" / L"Settings" / L"DumpDiver.ini";
+#endif
         LoadSettings(ini, g_shared->settings, logDir / L"DumpDiver");
         DD_LOG_INFO("reports go to %ls", g_shared->settings.outputDir);
 
@@ -537,8 +746,17 @@ namespace dd::plugin
 
         if (IniInt(ini, L"General", L"DiagnoseCrashes", 0))
             AddVectoredExceptionHandler(1, &CrashProbe);
-        if (IniInt(ini, L"General", L"WatchLoadingScreens", 1))
+#if defined(DD_GAME_STARFIELD)
+        InitStarfieldRuntime(dll.parent_path(), runtime);
+#endif
+        if (Setting(ini, L"General", L"WatchLoadingScreens", L"bWatchLoadingScreens", 1))
             InstallLoadingScreenWatch();
+        // Crashes: the helper writes the dump from outside while the crashing thread waits ([Crash] in DumpDiver.ini).
+        if (IniInt(ini, L"Crash", L"CaptureCrashes", 1)) {
+            const std::uint32_t hold = std::clamp<std::uint32_t>(IniInt(ini, L"Crash", L"HoldSeconds", 20), 1, 120);
+            InstallCrashCapture(g_shared, dll.parent_path() / L"DumpDiver", hold * 1000,
+                                IniInt(ini, L"Crash", L"UseWindowsErrorReporting", 1) != 0);
+        }
 
         // The shared memory is complete; the helper may map it from here on.
         _WriteBarrier();
@@ -546,6 +764,8 @@ namespace dd::plugin
         PushEvent(EventType::kPluginLoaded);
 
         std::thread(HeartbeatLoop).detach();
+        if (!g_mcmSaved.empty())
+            std::thread(WatchSettings, ini).detach();
 
         if (g_settings.startHelper)
             StartHelper(dll.parent_path() / L"DumpDiver" / L"DumpDiverHelper.exe");

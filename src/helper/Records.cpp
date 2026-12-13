@@ -10,9 +10,11 @@ namespace dd::helper
 {
     GameLayout LayoutFor(Game game)
     {
+        if (game == Game::kStarfield)
+            return { 0x18, 0x28, 0x2E, 0x38, 0x98, 0xB0, 0 };
         if (game == Game::kFallout4)
-            return { 0x70, 0xC0 + 0x20, 0xB8, 0 };
-        return { 0x58, 0x40, 0x60, 0x1F0 };
+            return { 0x08, 0x14, 0x1A, 0x70, 0xC0 + 0x20, 0xB8, 0 };
+        return { 0x08, 0x14, 0x1A, 0x58, 0x40, 0x60, 0x1F0 };
     }
 
     std::wstring Demangle(const std::string& mangled)
@@ -30,7 +32,8 @@ namespace dd::helper
             const std::size_t start = at == std::string::npos ? 0 : at + 1;
             if (!out.empty())
                 out += "::";
-            out += name.substr(start, end - start);
+            const std::string part = name.substr(start, end - start);
+            out += part.rfind("?A0x", 0) == 0 ? std::string("`anonymous namespace'") : part;  // as MSVC's undname writes it
             if (at == std::string::npos || at == 0)
                 break;
             end = at;
@@ -84,6 +87,7 @@ namespace dd::helper
             return info;
         info.valid = true;
         info.name = Demangle(mangled);
+        info.offset = locator[1];
 
         // Base classes from the class hierarchy descriptor.
         std::uint32_t hierarchy[4]{};
@@ -96,7 +100,8 @@ namespace dd::helper
         if (!ReadMemory(process_, base_ + hierarchy[3], bases, count * sizeof(std::int32_t)))
             return info;
         for (std::uint32_t i = 0; i < count; ++i) {
-            std::int32_t baseDescriptor[1]{};
+            // RTTIBaseClassDescriptor: type descriptor, contained bases, then where the base sits (mdisp, pdisp, vdisp)
+            std::int32_t baseDescriptor[5]{};
             if (!ReadMemory(process_, base_ + static_cast<std::uint32_t>(bases[i]), baseDescriptor, sizeof(baseDescriptor)))
                 continue;
             const std::string baseName = TypeName(baseDescriptor[0]);
@@ -104,6 +109,12 @@ namespace dd::helper
                 info.isForm = true;
             else if (baseName == ".?AVTESObjectREFR@@")
                 info.isReference = true;
+            else if (baseName == ".?AVhkbNode@@")
+                info.isHavokNode = true;
+            else if (baseName == ".?AVNiObjectNET@@")
+                info.isNamedNode = true;
+            else if (baseName == ".?AVTESFullName@@" && baseDescriptor[3] == -1)  // not a virtual base
+                info.fullName = baseDescriptor[2];
         }
         return info;
     }
@@ -140,8 +151,10 @@ namespace dd::helper
             return known->second;
         known_[address] = -1;
 
-        std::uint8_t header[0x20]{};
-        if (!ReadMemory(process_, address, header, sizeof(header)))
+        std::uint8_t      header[0x38]{};
+        const std::size_t headerSize =
+            std::max<std::size_t>({ 0x20, layout_.formFileArray + 8u, layout_.formId + 4u, layout_.formType + 1u });
+        if (headerSize > sizeof(header) || !ReadMemory(process_, address, header, headerSize))
             return -1;
         std::uint64_t vtable = 0;
         std::memcpy(&vtable, header, 8);
@@ -151,14 +164,14 @@ namespace dd::helper
 
         FormInfo form;
         form.address = address;
-        std::memcpy(&form.formId, header + 0x14, 4);
-        form.formType = header[0x1A];
+        std::memcpy(&form.formId, header + layout_.formId, 4);
+        form.formType = header[layout_.formType];
         form.className = cls.name;
         if (!form.formId)
             return -1;
 
         std::uint64_t fileArray = 0;
-        std::memcpy(&fileArray, header + 0x08, 8);
+        std::memcpy(&fileArray, header + layout_.formFileArray, 8);
         if (fileArray) {
             struct
             {

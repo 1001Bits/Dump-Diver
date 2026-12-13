@@ -1,3 +1,4 @@
+#include <atomic>
 #include "helper/Util.h"
 
 #include <cstdarg>
@@ -112,4 +113,12 @@ namespace dd::helper
         fwprintf(g_log, L"%02u:%02u:%02u.%03u %s\n", time.wHour, time.wMinute, time.wSecond, time.wMilliseconds, message);
         fflush(g_log);
     }
+
+    namespace
+    {
+        std::atomic<bool> g_dumpWriting{ false };
+    }
+
+    void MarkDumpWriting(bool writing) { g_dumpWriting = writing; }
+    bool DumpWriting() { return g_dumpWriting; }
 }

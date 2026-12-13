@@ -149,7 +149,16 @@ namespace dd::helper
         context.ContextFlags = CONTEXT_FULL;
         if (!GetThreadContext(thread, &context))
             return false;
+        return Walk(thread, context, out, registers, stackTop, stackBytes, maxFrames);
+    }
 
+    bool StackWalker::Walk(HANDLE thread, const CONTEXT& start, dd::helper::Sample& out, Registers* registers,
+                           std::vector<std::uint8_t>* stackTop, std::size_t stackBytes, int maxFrames)
+    {
+        out.frames.clear();
+        if (!ready_)
+            return false;
+        CONTEXT context = start;  // the walk changes it
         if (registers) {
             registers->rip = context.Rip;
             registers->rsp = context.Rsp;
@@ -176,6 +185,70 @@ namespace dd::helper
             stackTop->resize(read);
         }
 
+        g_active = this;
+        const auto walkFrom = [&](CONTEXT& ctx, int limit) {
+            STACKFRAME_EX frame{};
+            frame.StackFrameSize = sizeof(frame);
+            frame.AddrPC.Offset = ctx.Rip;
+            frame.AddrPC.Mode = AddrModeFlat;
+            frame.AddrFrame.Offset = ctx.Rsp;
+            frame.AddrFrame.Mode = AddrModeFlat;
+            frame.AddrStack.Offset = ctx.Rsp;
+            frame.AddrStack.Mode = AddrModeFlat;
+            std::uint64_t lastStack = 0;
+            for (int i = 0, calls = 0; i < limit && calls < limit * 4; ++calls) {
+                frame.InlineFrameContext = INLINE_FRAME_CONTEXT_IGNORE;
+                if (!StackWalkEx(IMAGE_FILE_MACHINE_AMD64, process_, thread, &frame, &ctx, nullptr, &FunctionTableAccess,
+                                 &GetModuleBase, nullptr, SYM_STKWALK_DEFAULT))
+                    break;
+                if (!frame.AddrPC.Offset)
+                    break;
+                if (frame.InlineFrameContext != INLINE_FRAME_CONTEXT_IGNORE &&
+                    ((frame.InlineFrameContext >> 8) & 0xFF) == 0x02)  // STACK_FRAME_TYPE_INLINE
+                    continue;  // an inlined call inside the frame just walked
+                ++i;
+                if (i > 1 && frame.AddrStack.Offset <= lastStack)
+                    break;  // the walk stopped making progress
+                lastStack = frame.AddrStack.Offset;
+                out.frames.push_back(frame.AddrPC.Offset);
+            }
+        };
+
+        walkFrom(context, maxFrames);
+        // A call through a null or invalid function pointer faults at RIP outside any loaded module;
+        // StackWalkEx stops at frame 0 because there is no unwind table there, while the caller's
+        // return address sits right at [RSP]. Recover the caller chain from [RSP].
+        if (out.frames.size() <= 1 && GetModuleBase(process_, start.Rip) == 0 && maxFrames > 1) {
+            std::uint64_t retAddr = 0;
+            SIZE_T        read = 0;
+            if (ReadProcessMemory(process_, reinterpret_cast<LPCVOID>(start.Rsp), &retAddr, sizeof(retAddr), &read) &&
+                read == sizeof(retAddr) && retAddr && GetModuleBase(process_, retAddr) != 0) {
+                out.frames.clear();
+                out.frames.push_back(start.Rip);
+                CONTEXT caller = start;
+                caller.Rip = retAddr;
+                caller.Rsp = start.Rsp + sizeof(retAddr);
+                walkFrom(caller, maxFrames - 1);
+            }
+        }
+        g_active = nullptr;
+        if (out.frames.empty())
+            out.frames.push_back(start.Rip);
+        return true;
+    }
+
+    bool StackWalker::RegistersAtFrame(HANDLE thread, std::uint64_t low, std::uint64_t high, Registers& out, int maxFrames)
+    {
+        if (!ready_)
+            return false;
+        SuspendGuard suspend(thread);
+        if (!suspend.ok())
+            return false;
+        CONTEXT context{};
+        context.ContextFlags = CONTEXT_FULL;
+        if (!GetThreadContext(thread, &context))
+            return false;
+
         STACKFRAME_EX frame{};
         frame.StackFrameSize = sizeof(frame);
         frame.AddrPC.Offset = context.Rip;
@@ -184,28 +257,47 @@ namespace dd::helper
         frame.AddrFrame.Mode = AddrModeFlat;
         frame.AddrStack.Offset = context.Rsp;
         frame.AddrStack.Mode = AddrModeFlat;
-
         g_active = this;
-        std::uint64_t lastStack = 0;
-        for (int i = 0, calls = 0; i < maxFrames && calls < maxFrames * 4; ++calls) {
+        bool found = false;
+        for (int calls = 0; calls < maxFrames * 4; ++calls) {
             frame.InlineFrameContext = INLINE_FRAME_CONTEXT_IGNORE;
             if (!StackWalkEx(IMAGE_FILE_MACHINE_AMD64, process_, thread, &frame, &context, nullptr, &FunctionTableAccess,
-                             &GetModuleBase, nullptr, SYM_STKWALK_DEFAULT))
+                             &GetModuleBase, nullptr, SYM_STKWALK_DEFAULT) ||
+                !frame.AddrPC.Offset)
                 break;
-            if (!frame.AddrPC.Offset)
+            // After each step the context holds that frame's registers.
+            if (frame.AddrPC.Offset >= low && frame.AddrPC.Offset < high) {
+                out.rip = context.Rip;
+                out.rsp = context.Rsp;
+                out.rbp = context.Rbp;
+                out.rbx = context.Rbx;
+                out.rsi = context.Rsi;
+                out.rdi = context.Rdi;
+                out.r12 = context.R12;
+                out.r13 = context.R13;
+                out.r14 = context.R14;
+                out.r15 = context.R15;
+                out.rax = context.Rax;
+                out.rcx = context.Rcx;
+                out.rdx = context.Rdx;
+                out.r8 = context.R8;
+                out.r9 = context.R9;
+                out.r10 = context.R10;
+                out.r11 = context.R11;
+                found = true;
                 break;
-            if (frame.InlineFrameContext != INLINE_FRAME_CONTEXT_IGNORE &&
-                ((frame.InlineFrameContext >> 8) & 0xFF) == 0x02)  // STACK_FRAME_TYPE_INLINE
-                continue;  // an inlined call inside the frame just walked
-            ++i;
-            if (i > 1 && frame.AddrStack.Offset <= lastStack)
-                break;  // the walk stopped making progress
-            lastStack = frame.AddrStack.Offset;
-            out.frames.push_back(frame.AddrPC.Offset);
+            }
         }
         g_active = nullptr;
-        if (out.frames.empty())
-            out.frames.push_back(context.Rip);
+        return found;
+    }
+
+    bool StackWalker::RegisterAtFrame(HANDLE thread, std::uint64_t low, std::uint64_t high, std::uint64_t& rdi, int maxFrames)
+    {
+        Registers regs{};
+        if (!RegistersAtFrame(thread, low, high, regs, maxFrames))
+            return false;
+        rdi = regs.rdi;
         return true;
     }
 

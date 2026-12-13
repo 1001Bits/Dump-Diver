@@ -26,5 +26,9 @@ namespace dd::helper
     }
 
     void LogOpen(const std::filesystem::path& file);
+
+    // A dump is being written (Quit on the freeze prompt waits for it before it ends the game).
+    void MarkDumpWriting(bool writing);
+    bool DumpWriting();
     void Log(const wchar_t* format, ...);
 }

@@ -2,10 +2,14 @@
 
 #include "plugin/Log.h"
 #include "plugin/Plugin.h"
+#if defined(DD_GAME_STARFIELD)
+#include "plugin/StarfieldRuntime.h"
+#endif
 
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <vector>
 
@@ -15,6 +19,9 @@ namespace dd::plugin
     {
 #if defined(DD_GAME_SKYRIM)
         constexpr std::size_t kAdvanceSlot = 5;  // IMenu::AdvanceMovie(float, std::uint32_t)
+#elif defined(DD_GAME_STARFIELD)
+        constexpr std::size_t kAdvanceSlot = 7;         // LoadingMenu::Func7 (IMenu::Unk07 tick/update, AL 114068)
+        constexpr std::size_t kProcessMessageSlot = 8;  // LoadingMenu::Func8 (IMenu::ProcessMessage, AL 114070)
 #else
         constexpr std::size_t kAdvanceSlot = 4;  // IMenu::AdvanceMovie(float, std::uint64_t)
 #endif
@@ -101,6 +108,225 @@ namespace dd::plugin
 
         void OnDestroyed() { Close(Qpc()); }
 
+#if defined(DD_GAME_STARFIELD)
+        // Starfield 1.16.236 & 1.16.244 verified Address Library v5 IDs.
+        constexpr std::uint64_t kAlUISingleton = 937580;
+        constexpr std::uint64_t kAlUIIsMenuOpen = 130475;
+        constexpr std::uint64_t kAlLoadingMenuName = 130402;        // "LoadingMenu"
+        constexpr std::uint64_t kAlLoadingNewLocName = 130403;      // "LoadingMenuNewLocation"
+        constexpr std::uint64_t kAlMenuOpenCloseSourceVtable = 475437;  // UI + 0x20 BSTEventSource<MenuOpenCloseEvent>
+        constexpr std::uint64_t kAlRegisterSink = 123821;           // BSTEventSource::RegisterSink
+        constexpr std::uintptr_t kUiMenuEventSourceOffset = 0x20;
+
+        using IsMenuOpenFn = bool(__fastcall*)(void* ui, const void* menuName);
+        using GetMenuNameFn = const void*(__fastcall*)();
+        using RegisterSinkFn = void(__fastcall*)(void* source, void* sink);
+
+        struct StringPoolEntryView
+        {
+            const StringPoolEntryView* left;
+            union
+            {
+                std::uint32_t              length;
+                const StringPoolEntryView* right;
+            };
+            volatile std::uint32_t refCount;
+            std::uint8_t           flags;
+            std::uint8_t           padding[3];
+        };
+        static_assert(sizeof(StringPoolEntryView) == 0x18);
+
+        struct ResolvedMenuName
+        {
+            const void* obj = nullptr;
+            const void* rawEntry = nullptr;
+            const void* leafEntry = nullptr;
+
+            bool Matches(const void* ptr) const noexcept
+            {
+                return ptr != nullptr && (ptr == rawEntry || ptr == leafEntry || ptr == obj);
+            }
+        };
+
+        struct MenuOpenCloseEventView
+        {
+            const void*  menuNameEntry;  // +0x00: BSFixedString (BSStringPool::Entry*)
+            std::uint8_t opening;        // +0x08: 1 = opening, 0 = closing
+        };
+
+        bool               g_sfWatchEnabled = false;
+        std::atomic<bool>  g_sfUiInitAttempted{ false };
+        std::atomic<bool>  g_sfUiReady{ false };
+        std::uintptr_t     g_sfUiSingletonPtr = 0;
+        IsMenuOpenFn       g_sfIsMenuOpen = nullptr;
+        ResolvedMenuName   g_sfLoadingMenu{};
+        ResolvedMenuName   g_sfLoadingNewLoc{};
+
+        bool ResolveVerifiedMenuName(std::uint64_t alId, const char* expectedName, ResolvedMenuName& out) noexcept
+        {
+            out = {};
+            const std::uintptr_t getterAddr = LookupStarfieldAddress(alId);
+            if (!getterAddr)
+                return false;
+            auto getName = reinterpret_cast<GetMenuNameFn>(getterAddr);
+            const void* candidate = nullptr;
+            __try {
+                candidate = getName();
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+            if (!candidate)
+                return false;
+
+            const char* actual = nullptr;
+            std::size_t actualLen = 0;
+            const void* rawEntry = nullptr;
+            const void* leafEntry = nullptr;
+            __try {
+                auto entry = *reinterpret_cast<const StringPoolEntryView* const*>(candidate);
+                rawEntry = entry;
+                for (int links = 0; entry && (entry->flags & (1u << 1)) != 0; ++links) {
+                    if (links >= 16)
+                        return false;
+                    entry = entry->right;
+                }
+                if (!entry)
+                    return false;
+                leafEntry = entry;
+                actualLen = entry->length;
+                actual = reinterpret_cast<const char*>(entry + 1);
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+
+            const std::size_t expectedLen = std::strlen(expectedName);
+            if (actualLen != expectedLen)
+                return false;
+            bool match = false;
+            __try {
+                match = (actual[expectedLen] == '\0' && std::memcmp(actual, expectedName, expectedLen) == 0);
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+            if (!match)
+                return false;
+
+            out.obj = candidate;
+            out.rawEntry = rawEntry;
+            out.leafEntry = leafEntry;
+            return true;
+        }
+
+        bool QueryOneMenuSEH(void* ui, const void* menuName, bool& open) noexcept
+        {
+            open = false;
+            if (!ui || !menuName || !g_sfIsMenuOpen)
+                return false;
+            __try {
+                open = g_sfIsMenuOpen(ui, menuName);
+                return true;
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        void* ReadUiSingletonSEH() noexcept
+        {
+            if (!g_sfUiSingletonPtr)
+                return nullptr;
+            __try {
+                return *reinterpret_cast<void* const*>(g_sfUiSingletonPtr);
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                return nullptr;
+            }
+        }
+
+        bool QueryStarfieldLoadingOpen(bool& isOpen) noexcept
+        {
+            isOpen = false;
+            if (!g_sfUiReady.load(std::memory_order_acquire))
+                return false;
+            void* ui = ReadUiSingletonSEH();
+            if (!ui)
+                return false;
+            bool openMain = false;
+            if (!QueryOneMenuSEH(ui, g_sfLoadingMenu.obj, openMain))
+                return false;
+            if (openMain) {
+                isOpen = true;
+                return true;
+            }
+            if (g_sfLoadingNewLoc.obj) {
+                bool openNewLoc = false;
+                if (QueryOneMenuSEH(ui, g_sfLoadingNewLoc.obj, openNewLoc) && openNewLoc) {
+                    isOpen = true;
+                    return true;
+                }
+            }
+            return true;
+        }
+
+        bool ReadMenuEventSEH(const MenuOpenCloseEventView* ev, const void*& nameEntry, std::uint8_t& opening) noexcept
+        {
+            if (!ev)
+                return false;
+            __try {
+                nameEntry = ev->menuNameEntry;
+                opening = ev->opening;
+                return opening <= 1;
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        void HandleMenuOpenCloseEvent(const MenuOpenCloseEventView* ev) noexcept
+        {
+            const void*  nameEntry = nullptr;
+            std::uint8_t opening = 0;
+            if (!ReadMenuEventSEH(ev, nameEntry, opening))
+                return;
+            if (!g_sfLoadingMenu.Matches(nameEntry) && !g_sfLoadingNewLoc.Matches(nameEntry))
+                return;
+            if (opening) {
+                OnAdvance();
+            } else {
+                bool stillOpen = false;
+                if (!QueryStarfieldLoadingOpen(stillOpen) || !stillOpen)
+                    Close(Qpc());
+            }
+        }
+
+        class LoadingMenuEventSink final
+        {
+        public:
+            virtual ~LoadingMenuEventSink() = default;
+            virtual std::uint32_t ProcessEvent(const MenuOpenCloseEventView* ev, void*)
+            {
+                HandleMenuOpenCloseEvent(ev);
+                return 0;  // BSEventNotifyControl::kContinue
+            }
+        };
+
+        LoadingMenuEventSink g_sfLoadingEventSink;
+        std::atomic<bool>    g_sfEventSinkRegistered{ false };
+
+        bool RegisterMenuEventSinkSEH(void* ui, std::uintptr_t expectedSourceVtable, RegisterSinkFn registerSink) noexcept
+        {
+            if (!ui || !expectedSourceVtable || !registerSink)
+                return false;
+            __try {
+                auto* source = reinterpret_cast<std::uint8_t*>(ui) + kUiMenuEventSourceOffset;
+                const auto vtable = *reinterpret_cast<const std::uintptr_t*>(source);
+                if (vtable != expectedSourceVtable)
+                    return false;
+                registerSink(source, &g_sfLoadingEventSink);
+                return true;
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+#endif
+
         // A thunk that calls notify() with every argument register saved, restores them and jumps
         // to the original function. It works for any signature and leaves no frame behind, so a
         // wrong vtable slot could only give a wrong signal, never break the call.
@@ -186,7 +412,18 @@ namespace dd::plugin
                                 std::uint64_t value = 0;
                                 std::memcpy(&value, v, 8);
                                 if (value == locatorAddress) {
-                                    result.vtable = const_cast<void**>(reinterpret_cast<void* const*>(v + 8));
+                                    void** candidate = const_cast<void**>(reinterpret_cast<void* const*>(v + 8));
+#if defined(DD_GAME_STARFIELD)
+                                    // LoadingMenu has multiple-inheritance sub-vtables (BSInputEventUser, BSTEventSink).
+                                    // locator[1] == 0 selects offset 0 (primary IMenu vtable); also verify slot 0 (dtor),
+                                    // slot 7 (Func7), and slot 8 (ProcessMessage) are executable code pointers.
+                                    if (v + 8 + sizeof(void*) * (kProcessMessageSlot + 1) > vdata.start + vdata.size ||
+                                        !InExecutable(sections, candidate[kDestructorSlot]) ||
+                                        !InExecutable(sections, candidate[kAdvanceSlot]) ||
+                                        !InExecutable(sections, candidate[kProcessMessageSlot]))
+                                        continue;
+#endif
+                                    result.vtable = candidate;
                                     return result;
                                 }
                             }
@@ -200,6 +437,9 @@ namespace dd::plugin
 
     bool InstallLoadingScreenWatch()
     {
+#if defined(DD_GAME_STARFIELD)
+        g_sfWatchEnabled = true;
+#endif
         const auto* base = reinterpret_cast<const std::uint8_t*>(GetModuleHandleW(nullptr));
         const auto  start = Qpc();
         const auto  search = FindVtable(base, ".?AVLoadingMenu@@");
@@ -239,10 +479,93 @@ namespace dd::plugin
         return true;
     }
 
+#if defined(DD_GAME_STARFIELD)
+    void InitStarfieldLoadingUi()
+    {
+        if (!g_sfWatchEnabled || g_sfUiReady.load(std::memory_order_acquire))
+            return;
+
+        const std::uintptr_t uiPtr = LookupStarfieldAddress(kAlUISingleton);
+        const std::uintptr_t isOpenAddr = LookupStarfieldAddress(kAlUIIsMenuOpen);
+        if (!uiPtr || !isOpenAddr) {
+            g_sfUiInitAttempted.store(true, std::memory_order_release);
+            return;
+        }
+
+        const auto* base = reinterpret_cast<const std::uint8_t*>(GetModuleHandleW(nullptr));
+        const auto  sections = Sections(base);
+        if (!InExecutable(sections, reinterpret_cast<const void*>(isOpenAddr))) {
+            g_sfUiInitAttempted.store(true, std::memory_order_release);
+            return;
+        }
+
+        ResolvedMenuName loadingMenu{};
+        if (!ResolveVerifiedMenuName(kAlLoadingMenuName, "LoadingMenu", loadingMenu)) {
+            g_sfUiInitAttempted.store(true, std::memory_order_release);
+            DD_LOG_WARN("loading screen UI check: LoadingMenu name getter (AL %llu) failed verification",
+                        static_cast<unsigned long long>(kAlLoadingMenuName));
+            return;
+        }
+
+        ResolvedMenuName loadingNewLoc{};
+        ResolveVerifiedMenuName(kAlLoadingNewLocName, "LoadingMenuNewLocation", loadingNewLoc);
+
+        g_sfUiSingletonPtr = uiPtr;
+        g_sfIsMenuOpen = reinterpret_cast<IsMenuOpenFn>(isOpenAddr);
+        g_sfLoadingMenu = loadingMenu;
+        g_sfLoadingNewLoc = loadingNewLoc;
+
+        void* ui = ReadUiSingletonSEH();
+        if (!ui) {
+            // UI singleton not created yet; CheckLoadingScreenClosed will retry once it exists.
+            return;
+        }
+
+        g_sfUiInitAttempted.store(true, std::memory_order_release);
+        g_sfUiReady.store(true, std::memory_order_release);
+        if (Header* shared = Shared())
+            shared->loadingWatch = 1;
+
+        // Also register a MenuOpenCloseEvent sink on UI+0x20 (verified against vtable AL 475437).
+        bool sinkOk = false;
+        if (!g_sfEventSinkRegistered.load(std::memory_order_acquire)) {
+            const std::uintptr_t sourceVtable = LookupStarfieldAddress(kAlMenuOpenCloseSourceVtable);
+            const std::uintptr_t regAddr = LookupStarfieldAddress(kAlRegisterSink);
+            if (sourceVtable && regAddr && InExecutable(sections, reinterpret_cast<const void*>(regAddr))) {
+                sinkOk = RegisterMenuEventSinkSEH(ui, sourceVtable, reinterpret_cast<RegisterSinkFn>(regAddr));
+                if (sinkOk)
+                    g_sfEventSinkRegistered.store(true, std::memory_order_release);
+            }
+        }
+
+        DD_LOG_INFO("watching Starfield LoadingMenu via UI::IsMenuOpen%s%s",
+                    g_sfLoadingNewLoc.obj ? " (+LoadingMenuNewLocation)" : "",
+                    sinkOk ? " and UI+0x20 MenuOpenCloseEvent" : "");
+    }
+#endif
+
     void CheckLoadingScreenClosed(std::uint64_t now)
     {
         const Header* shared = Shared();
-        if (!shared || !shared->loadingOpenQpc)
+        if (!shared)
+            return;
+#if defined(DD_GAME_STARFIELD)
+        if (g_sfWatchEnabled && !g_sfUiReady.load(std::memory_order_acquire) &&
+            !g_sfUiInitAttempted.load(std::memory_order_acquire) && (shared->stateFlags & kState_DataLoaded) != 0) {
+            InitStarfieldLoadingUi();
+        }
+        if (g_sfUiReady.load(std::memory_order_acquire)) {
+            bool isOpen = false;
+            if (QueryStarfieldLoadingOpen(isOpen)) {
+                if (isOpen)
+                    OnAdvance();
+                else if (shared->loadingOpenQpc)
+                    Close(now);
+                return;
+            }
+        }
+#endif
+        if (!shared->loadingOpenQpc)
             return;
         const std::uint64_t advance = shared->loadingAdvanceQpc;
         if (now > advance && Seconds(now - advance) > kClosedAfterSeconds)

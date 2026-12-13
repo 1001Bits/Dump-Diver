@@ -190,6 +190,58 @@ namespace
             Check(WaitForPrompt(5000) != nullptr, "the prompt opens for a game that is about to exit");
             Check(run.WaitDone(8000), "the prompt closes when the game exits");
         }
+        {
+            // Ctrl+Q is registered system-wide while the prompt is up (it works while a frozen game covers the prompt);
+            // the hotkey message is what Windows delivers for it.
+            Game      game(60000);
+            PromptRun run(game.info.dwProcessId, report, [] { return true; });
+            HWND      window = WaitForPrompt(5000);
+            Check(window != nullptr, "the prompt opens");
+            if (window)
+                PostMessageW(window, WM_HOTKEY, 0x4444, MAKELPARAM(MOD_CONTROL, 'Q'));
+            Check(run.WaitDone(8000), "the system-wide Ctrl+Q closes the prompt");
+            Check(WaitForSingleObject(game.info.hProcess, 8000) == WAIT_OBJECT_0, "the system-wide Ctrl+Q quits the game");
+        }
+        {
+            // The crash prompt: the same window once the game is gone. Only Esc is pressed here, so nothing is opened.
+            const fs::path crashReport = fs::temp_directory_path() / L"dd-prompt-test-crash.txt";
+            CloseHandle(CreateFileW(crashReport.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+            std::atomic<bool>  done{ false };
+            std::atomic<bool>  opened{ true };
+            std::atomic<DWORD> threadId{ 0 };
+            std::thread        crash([&] {
+                threadId = GetCurrentThreadId();
+                if (SetThreadDesktop(g_desktop))
+                    opened = AskToOpenCrashReport(crashReport, L"Skyrim", fs::path());
+                done = true;
+            });
+            HWND window = WaitForPrompt(5000);
+            Check(window != nullptr, "the crash prompt opens");
+            HWND defaultButton = nullptr;
+            if (window)
+                EnumChildWindows(window, &FindDefaultButton, reinterpret_cast<LPARAM>(&defaultButton));
+            Check(defaultButton && Text(defaultButton) == L"Open crash report", "Open crash report is the crash prompt's default");
+            GUITHREADINFO gui{ sizeof(gui) };
+            const bool    focus = GetGUIThreadInfo(threadId, &gui) && gui.hwndFocus && gui.hwndFocus == defaultButton;
+            Check(focus, "Open crash report has the keyboard focus");
+            PressKey(gui.hwndFocus ? gui.hwndFocus : window, VK_ESCAPE);
+            for (int waited = 0; waited < 3000 && !done; waited += 20)
+                Sleep(20);
+            Check(done, "Esc closes the crash prompt");
+            if (!done) {
+                if (HWND left = WaitForPrompt(0))
+                    PostMessageW(left, WM_CLOSE, 0, 0);
+                for (int waited = 0; waited < 3000 && !done; waited += 20)
+                    Sleep(20);
+            }
+            Check(done && !opened, "Esc does not open the crash report");
+            if (done)
+                crash.join();
+            else
+                crash.detach();
+            std::error_code ec;
+            fs::remove(crashReport, ec);
+        }
     }
 }
 

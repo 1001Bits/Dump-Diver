@@ -1,7 +1,7 @@
 #pragma once
 
-// The parts of the SKSE64 / F4SE plugin interface this plugin uses, declared by hand so the
-// plugin needs no CommonLib and loads on every runtime of both games.
+// The parts of the SKSE64 / F4SE / SFSE plugin interface this plugin uses, declared by hand so the
+// plugin needs no CommonLib and loads on every runtime of all three games.
 
 #include <cstdint>
 
@@ -9,6 +9,19 @@ namespace xse
 {
     using PluginHandle = std::uint32_t;
 
+#if defined(DD_GAME_STARFIELD)
+    // SFSEInterface (CommonLibSF SFSE/Interfaces.h): no editorVersion/isEditor fields;
+    // interfaceVersion is at +0x08 followed by 4 bytes of padding before QueryInterface at +0x10.
+    struct Interface
+    {
+        std::uint32_t xseVersion;
+        std::uint32_t runtimeVersion;
+        std::uint32_t interfaceVersion;
+        void* (*QueryInterface)(std::uint32_t id);
+        PluginHandle (*GetPluginHandle)();
+        const void* (*GetPluginInfo)(const char* name);
+    };
+#else
     // Same prefix in SKSE64, SKSEVR, F4SE and F4SEVR.
     struct Interface
     {
@@ -19,6 +32,7 @@ namespace xse
         void* (*QueryInterface)(std::uint32_t id);
         PluginHandle (*GetPluginHandle)();
     };
+#endif
 
     struct Message
     {
@@ -40,7 +54,7 @@ namespace xse
     {
         std::uint32_t interfaceVersion;
         void (*AddTask)(void* task);
-        void (*AddUITask)(void* task);
+        void (*AddUITask)(void* task);  // SFSE: AddPermanentTask
     };
 
     struct PluginInfo
@@ -64,6 +78,14 @@ namespace xse
     public:
         virtual ~F4seTask() = default;
         virtual void Run() = 0;
+    };
+
+    // SFSE (ITaskDelegate) runs a task with Run() and then calls Destroy().
+    class SfseTask
+    {
+    public:
+        virtual void Run() = 0;
+        virtual void Destroy() = 0;
     };
 
     namespace skse
@@ -106,6 +128,22 @@ namespace xse
         };
     }
 
+    namespace sfse
+    {
+        inline constexpr std::uint32_t kInterface_Messaging = 1;
+        inline constexpr std::uint32_t kInterface_Trampoline = 2;
+        inline constexpr std::uint32_t kInterface_Menu = 3;
+        inline constexpr std::uint32_t kInterface_Task = 4;
+
+        enum : std::uint32_t
+        {
+            kPostLoad = 0,
+            kPostPostLoad,
+            kPostDataLoad,
+            kPostPostDataLoad,
+        };
+    }
+
 #if defined(DD_GAME_SKYRIM)
     using Task = SkseTask;
     inline constexpr std::uint32_t kTaskRunSlot = 0;  // vtable index of Run
@@ -118,7 +156,13 @@ namespace xse
     inline constexpr std::uint32_t kInterface_Task = f4se::kInterface_Task;
     inline constexpr std::uint32_t kInterface_Messaging = f4se::kInterface_Messaging;
     inline constexpr const char*   kLoaderName = "F4SE";
+#elif defined(DD_GAME_STARFIELD)
+    using Task = SfseTask;
+    inline constexpr std::uint32_t kTaskRunSlot = 0;  // vtable index of Run (slot 1 is Destroy)
+    inline constexpr std::uint32_t kInterface_Task = sfse::kInterface_Task;
+    inline constexpr std::uint32_t kInterface_Messaging = sfse::kInterface_Messaging;
+    inline constexpr const char*   kLoaderName = "SFSE";
 #else
-#    error "Define DD_GAME_SKYRIM or DD_GAME_FALLOUT4"
+#    error "Define DD_GAME_SKYRIM, DD_GAME_FALLOUT4 or DD_GAME_STARFIELD"
 #endif
 }
