@@ -34,7 +34,9 @@ namespace dd::helper
     std::wstring              ThreadName(HANDLE thread);
     std::wstring              ProcessImagePath(HANDLE process);
     HWND                      FindGameWindow(std::uint32_t pid);
-    bool                      ReadMemory(HANDLE process, std::uint64_t address, void* out, std::size_t size);
+    bool        ReadMemory(HANDLE process, std::uint64_t address, void* out, std::size_t size);
+    std::wstring ReadModulePdbId(HANDLE process, std::uint64_t base, std::uint64_t size);
+    std::wstring FileSha256(const std::wstring& path);
 
     // Mod Organizer keeps each mod in <instance>\mods\<name>, and Vortex hardlinks files from its staging folder into
     // the game folder. Returns <name>, "Overwrite", or "".

@@ -77,7 +77,7 @@ set(DD_HELPER_CORE
     src/helper/Report.cpp
     src/helper/SnapshotFile.cpp
     src/helper/Util.cpp)
-set(DD_HELPER_LIBS dbghelp psapi version user32 advapi32 shell32 winmm wevtapi pdh dxgi ole32)
+set(DD_HELPER_LIBS dbghelp psapi version user32 advapi32 shell32 winmm wevtapi pdh dxgi ole32 bcrypt)
 
 # One helper per game, the same code with that game's version: DumpDiverHelper.exe next to the game's plugin in
 # build/<folder>/<config>.

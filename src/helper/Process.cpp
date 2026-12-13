@@ -2,10 +2,12 @@
 
 #include "helper/Util.h"
 
+#include <bcrypt.h>
 #include <psapi.h>
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <filesystem>
 
 namespace fs = std::filesystem;
@@ -98,6 +100,96 @@ namespace dd::helper
     {
         SIZE_T read = 0;
         return ReadProcessMemory(process, reinterpret_cast<LPCVOID>(address), out, size, &read) && read == size;
+    }
+
+    // Reads the PE CodeView (RSDS) debug record from target process memory: "<GUID>-<age> <pdbName>".
+    std::wstring ReadModulePdbId(HANDLE process, std::uint64_t base, std::uint64_t size)
+    {
+        if (!base || size < sizeof(IMAGE_DOS_HEADER) + sizeof(IMAGE_NT_HEADERS64))
+            return {};
+        IMAGE_DOS_HEADER dos{};
+        if (!ReadMemory(process, base, &dos, sizeof(dos)) || dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < 0 ||
+            static_cast<std::uint64_t>(dos.e_lfanew) + sizeof(IMAGE_NT_HEADERS64) > size)
+            return {};
+        IMAGE_NT_HEADERS64 nt{};
+        if (!ReadMemory(process, base + static_cast<std::uint64_t>(dos.e_lfanew), &nt, sizeof(nt)) ||
+            nt.Signature != IMAGE_NT_SIGNATURE || nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC)
+            return {};
+        const auto& dir = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
+        if (!dir.VirtualAddress || dir.Size < sizeof(IMAGE_DEBUG_DIRECTORY) ||
+            static_cast<std::uint64_t>(dir.VirtualAddress) + dir.Size > size)
+            return {};
+        const std::size_t count = std::min<std::size_t>(dir.Size / sizeof(IMAGE_DEBUG_DIRECTORY), 16);
+        for (std::size_t i = 0; i < count; ++i) {
+            IMAGE_DEBUG_DIRECTORY entry{};
+            if (!ReadMemory(process, base + dir.VirtualAddress + i * sizeof(entry), &entry, sizeof(entry)))
+                break;
+            if (entry.Type != IMAGE_DEBUG_TYPE_CODEVIEW || !entry.AddressOfRawData || entry.SizeOfData < 25 ||
+                entry.SizeOfData > 512 || static_cast<std::uint64_t>(entry.AddressOfRawData) + entry.SizeOfData > size)
+                continue;
+            std::vector<std::uint8_t> cv(entry.SizeOfData);
+            if (!ReadMemory(process, base + entry.AddressOfRawData, cv.data(), cv.size()))
+                continue;
+            if (std::memcmp(cv.data(), "RSDS", 4) != 0)
+                continue;
+            GUID          guid{};
+            std::uint32_t age = 0;
+            std::memcpy(&guid, cv.data() + 4, sizeof(guid));
+            std::memcpy(&age, cv.data() + 20, sizeof(age));
+            const char* rawName = reinterpret_cast<const char*>(cv.data() + 24);
+            const std::size_t maxLen = cv.size() - 24;
+            const std::size_t len = strnlen(rawName, maxLen);
+            std::wstring pdbName = Wide(std::string_view(rawName, len));
+            const std::size_t slash = pdbName.find_last_of(L"\\/");
+            if (slash != std::wstring::npos)
+                pdbName = pdbName.substr(slash + 1);
+            return Format(L"%08X%04X%04X%02X%02X%02X%02X%02X%02X%02X%02X-%u%s%s", guid.Data1, guid.Data2, guid.Data3,
+                          guid.Data4[0], guid.Data4[1], guid.Data4[2], guid.Data4[3], guid.Data4[4], guid.Data4[5],
+                          guid.Data4[6], guid.Data4[7], age, pdbName.empty() ? L"" : L" ", pdbName.c_str());
+        }
+        return {};
+    }
+
+    // Computes lowercase SHA-256 hex digest of a file on disk using Windows CNG (called only at capture time for suspects).
+    std::wstring FileSha256(const std::wstring& path)
+    {
+        if (path.empty())
+            return {};
+        HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                  nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        if (file == INVALID_HANDLE_VALUE)
+            return {};
+        BCRYPT_ALG_HANDLE  alg = nullptr;
+        BCRYPT_HASH_HANDLE hash = nullptr;
+        std::wstring       out;
+        if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0) {
+            DWORD objSize = 0, cbData = 0;
+            if (BCryptGetProperty(alg, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&objSize), sizeof(objSize), &cbData, 0) == 0) {
+                std::vector<std::uint8_t> obj(objSize);
+                if (BCryptCreateHash(alg, &hash, obj.data(), objSize, nullptr, 0, 0) == 0) {
+                    std::uint8_t buf[65536];
+                    DWORD        read = 0;
+                    bool         ok = true;
+                    while (ReadFile(file, buf, sizeof(buf), &read, nullptr) && read > 0) {
+                        if (BCryptHashData(hash, buf, read, 0) != 0) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    std::uint8_t digest[32]{};
+                    if (ok && BCryptFinishHash(hash, digest, sizeof(digest), 0) == 0) {
+                        wchar_t hex[65]{};
+                        for (int i = 0; i < 32; ++i)
+                            swprintf_s(hex + i * 2, 3, L"%02x", digest[i]);
+                        out.assign(hex, 64);
+                    }
+                    BCryptDestroyHash(hash);
+                }
+            }
+            BCryptCloseAlgorithmProvider(alg, 0);
+        }
+        CloseHandle(file);
+        return out;
     }
 
     std::wstring ProcessImagePath(HANDLE process)
@@ -512,8 +604,14 @@ namespace dd::helper
         }
         if (!exeBase && !modules.empty())
             exeBase = modules.front().base;  // EnumProcessModules lists the executable first
-        for (auto& module : modules)
+        for (auto& module : modules) {
             module.kind = ClassifyModule(module, gameDir, exeBase);
+            if (module.kind == ModuleKind::kPlugin || module.kind == ModuleKind::kGame ||
+                module.kind == ModuleKind::kGraphicsInjector || module.kind == ModuleKind::kScriptExtender ||
+                module.kind == ModuleKind::kSelf) {
+                module.pdbId = ReadModulePdbId(process, module.base, module.size);
+            }
+        }
         return modules;
     }
 

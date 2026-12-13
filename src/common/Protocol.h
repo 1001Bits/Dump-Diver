@@ -9,7 +9,7 @@
 namespace dd
 {
     inline constexpr std::uint32_t kMagic = 0x31564444;  // "DDV1"
-    inline constexpr std::uint32_t kProtocolVersion = 7;
+    inline constexpr std::uint32_t kProtocolVersion = 8;
     inline constexpr wchar_t       kMappingPrefix[] = L"Local\\DumpDiver.";
 
     enum class Game : std::uint32_t
@@ -173,6 +173,19 @@ namespace dd
     inline constexpr std::uint32_t kEventCount = 512;
     inline constexpr std::uint32_t kLockRecords = 32;
     inline constexpr std::uint32_t kCrashSlots = 4;
+    inline constexpr std::uint32_t kExceptionCount = 32;
+
+    // A non-noise first-chance exception seen before a freeze or crash (recorded lock-free in the VEH).
+    struct ExceptionBreadcrumb
+    {
+        std::uint64_t qpc;
+        std::uint32_t threadId;
+        std::uint32_t code;
+        std::uint64_t address;
+        std::uint64_t param0;
+        std::uint64_t param1;
+    };
+    static_assert(sizeof(ExceptionBreadcrumb) == 40);
     inline constexpr wchar_t       kCrashEventPrefix[] = L"Local\\DumpDiver.Crash.";      // + pid: a slot is ready
     inline constexpr wchar_t       kCrashDonePrefix[] = L"Local\\DumpDiver.CrashDone.";   // + pid + "." + slot: dump written
     inline constexpr wchar_t       kCrashCaptureMutexPrefix[] = L"Local\\CrashCapture.";  // + pid: one minidump per crash,
@@ -227,6 +240,9 @@ namespace dd
         volatile std::uint32_t crashHoldMs;  // how long a crashing thread waits for the helper's dump
         wchar_t                werModule[520];  // the WER module's real path, as registered for the current user
         CrashSlot              crashes[kCrashSlots];
+
+        volatile std::uint64_t exceptionIndex;  // total first-chance exceptions recorded; ring holds last kExceptionCount
+        ExceptionBreadcrumb    exceptions[kExceptionCount];
     };
 
     inline constexpr std::uint32_t PackVersion(std::uint32_t major, std::uint32_t minor, std::uint32_t build)

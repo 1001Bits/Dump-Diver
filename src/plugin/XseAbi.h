@@ -3,6 +3,7 @@
 // The parts of the SKSE64 / F4SE / SFSE plugin interface this plugin uses, declared by hand so the
 // plugin needs no CommonLib and loads on every runtime of all three games.
 
+#include <cstddef>
 #include <cstdint>
 
 namespace xse
@@ -165,4 +166,20 @@ namespace xse
 #else
 #    error "Define DD_GAME_SKYRIM, DD_GAME_FALLOUT4 or DD_GAME_STARFIELD"
 #endif
+
+#if defined(DD_GAME_STARFIELD)
+    static_assert(offsetof(Interface, interfaceVersion) == 0x08);
+    static_assert(offsetof(Interface, QueryInterface) == 0x10);
+    static_assert(offsetof(Interface, GetPluginHandle) == 0x18);
+    static_assert(offsetof(Interface, GetPluginInfo) == 0x20);
+#else
+    static_assert(offsetof(Interface, editorVersion) == 0x08);
+    static_assert(offsetof(Interface, isEditor) == 0x0C);
+    static_assert(offsetof(Interface, QueryInterface) == 0x10);
+    static_assert(offsetof(Interface, GetPluginHandle) == 0x18);
+#endif
+    static_assert(offsetof(Message, type) == 0x08 && offsetof(Message, data) == 0x10);
+    static_assert(offsetof(MessagingInterface, RegisterListener) == 0x08);
+    static_assert(offsetof(TaskInterface, AddTask) == 0x08 && offsetof(TaskInterface, AddUITask) == 0x10);
+    static_assert(offsetof(PluginInfo, name) == 0x08 && offsetof(PluginInfo, version) == 0x10);
 }

@@ -3101,6 +3101,62 @@ void Fallout4ConfirmedReports()
     }
 }
 
+// --- Forensics (PDB GUID/age, SHA-256, first-chance exception journal, .ddsnap v15 round-trip) ---
+void ForensicsAndExceptionJournal()
+    {
+        std::printf("forensics: PDB GUID/age, suspect SHA-256, first-chance exception journal (.ddsnap v15)\n");
+
+        // 1. ReadModulePdbId (on ntdll.dll, which always carries an RSDS CodeView directory) & FileSha256 on self
+        wchar_t selfPath[MAX_PATH]{};
+        GetModuleFileNameW(nullptr, selfPath, MAX_PATH);
+        MODULEINFO ntdllInfo{};
+        CHECK(GetModuleInformation(GetCurrentProcess(), GetModuleHandleW(L"ntdll.dll"), &ntdllInfo, sizeof(ntdllInfo)) != FALSE);
+        const std::wstring pdb = ReadModulePdbId(GetCurrentProcess(), reinterpret_cast<std::uint64_t>(ntdllInfo.lpBaseOfDll),
+                                                 ntdllInfo.SizeOfImage);
+        CHECK(!pdb.empty() && pdb.find(L"ntdll.pdb") != std::wstring::npos);
+
+        const std::wstring sha = FileSha256(selfPath);
+        CHECK(sha.size() == 64 && sha == FileSha256(selfPath));
+        bool allHex = true;
+        for (const wchar_t ch : sha)
+            allHex &= (ch >= L'0' && ch <= L'9') || (ch >= L'a' && ch <= L'f');
+        CHECK(allHex);
+
+        // 2. Round-trip .ddsnap v15 with pdbId, sha256, and recentExceptions + verify text/JSON output
+        Snapshot s = BaseSnapshot();
+        s.modules[1].pdbId = L"0123456789ABCDEF0123456789ABCDEF-1 TestMod.pdb";
+        s.modules[1].sha256 = sha;
+        s.recentExceptions.push_back({ s.captureQpc - s.qpcFrequency * 2, 4, 0xC0000005u, kCulprit + 0x456, 0, 0x10 });
+        s.symbols[kCulprit + 0x456] = L"TestMod.dll+0x456";
+        s.threads = { MakeBusyThread(4, kCulprit, { kCulprit + 0x100 }) };
+
+        wchar_t tempDir[MAX_PATH]{};
+        GetTempPathW(MAX_PATH, tempDir);
+        const std::filesystem::path file = std::filesystem::path(tempDir) / L"dd_v15_forensics.ddsnap";
+        CHECK(SaveSnapshot(s, file));
+        Snapshot loaded;
+        CHECK(LoadSnapshot(file, loaded));
+        std::error_code ec;
+        std::filesystem::remove(file, ec);
+
+        CHECK(loaded.modules.size() == s.modules.size());
+        CHECK(loaded.modules[1].pdbId == s.modules[1].pdbId);
+        CHECK(loaded.modules[1].sha256 == sha);
+        CHECK(loaded.recentExceptions.size() == 1 && loaded.recentExceptions[0].code == 0xC0000005u &&
+              loaded.recentExceptions[0].address == kCulprit + 0x456);
+
+        const Verdict      v = Analyze(loaded);
+        const std::wstring txt = ReportText(loaded, v);
+        const std::string  js = ReportJson(loaded, v);
+        CHECK(txt.find(L"Recent exceptions (seconds before the capture)") != std::wstring::npos);
+        CHECK(txt.find(L"TestMod.dll+0x456") != std::wstring::npos);
+        CHECK(txt.find(L"pdb: 0123456789ABCDEF0123456789ABCDEF-1 TestMod.pdb") != std::wstring::npos);
+        CHECK(txt.find(L"sha256: " + sha) != std::wstring::npos);
+        CHECK(js.find("\"recent_exceptions\": [") != std::string::npos);
+        CHECK(js.find("\"pdb\": \"0123456789ABCDEF0123456789ABCDEF-1 TestMod.pdb\"") != std::string::npos);
+        CHECK(js.find("\"sha256\": \"") != std::string::npos);
+}
+
 int main()
 {
     MainBusyInPlugin();
@@ -3155,6 +3211,7 @@ int main()
     StarfieldSupport();
     StarfieldConfirmedReports();
     Fallout4ConfirmedReports();
+    ForensicsAndExceptionJournal();
     std::printf("%d check(s) failed\n", g_failed);
     return g_failed ? 1 : 0;
 }

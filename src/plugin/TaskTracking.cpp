@@ -187,30 +187,39 @@ namespace dd::plugin
 
     bool InitTasks(xse::TaskInterface* tasks)
     {
-        if (!tasks || !tasks->AddTask || !tasks->AddUITask)
+        if (!tasks || !tasks->AddTask)
             return false;
         g_addTask = tasks->AddTask;
-        g_addUITask = tasks->AddUITask;
+#if defined(DD_GAME_STARFIELD)
+        g_addUITask = tasks->AddUITask;  // SFSE TaskInterface v1 carries both AddTask and AddPermanentTask
+#else
+        // Older F4SE / F4SEVR TaskInterface v1 only exposed AddTask (AddUITask arrived in v2).
+        g_addUITask = tasks->interfaceVersion >= 2 ? tasks->AddUITask : nullptr;
+#endif
         return true;
     }
 
     bool InstallTaskTracking(xse::TaskInterface* tasks)
     {
-        if (!tasks || !g_addTask || tasks->AddTask != g_addTask || tasks->AddUITask != g_addUITask)
+        if (!tasks || !g_addTask || tasks->AddTask != g_addTask)
             return false;
+        const bool wrapUi = g_addUITask != nullptr && tasks->AddUITask == g_addUITask;
+        const std::size_t patchBytes = wrapUi ? sizeof(void*) * 2 : sizeof(void*);
 
         DWORD old = 0;
-        if (!VirtualProtect(&tasks->AddTask, sizeof(void*) * 2, PAGE_READWRITE, &old)) {
+        if (!VirtualProtect(&tasks->AddTask, patchBytes, PAGE_READWRITE, &old)) {
             DD_LOG_WARN("task tracking off: cannot write the task interface (error %lu)", GetLastError());
             return false;
         }
         tasks->AddTask = &HookAddTask;
+        if (wrapUi) {
 #if defined(DD_GAME_STARFIELD)
-        tasks->AddUITask = &HookAddPermanentTask;
+            tasks->AddUITask = &HookAddPermanentTask;
 #else
-        tasks->AddUITask = &HookAddUITask;
+            tasks->AddUITask = &HookAddUITask;
 #endif
-        VirtualProtect(&tasks->AddTask, sizeof(void*) * 2, old, &old);
+        }
+        VirtualProtect(&tasks->AddTask, patchBytes, old, &old);
         FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
         return true;
     }

@@ -685,6 +685,24 @@ namespace dd::helper
             out << L"\n";
         }
 
+        if (!s.recentExceptions.empty()) {
+            out << L"Recent exceptions (seconds before the capture)\n";
+            for (const auto& e : s.recentExceptions) {
+                const wchar_t* kind = e.code == 0xC0000005u ? L"access violation"
+                                    : e.code == 0xE06D7363u ? L"C++ exception"
+                                    : e.code == 0xC00000FDu ? L"stack overflow"
+                                    : e.code == 0xC0000374u ? L"heap corruption"
+                                                            : L"exception";
+                out << Format(L"  %9.1f  thread %u  0x%08X (%s) at %s", s.Seconds(e.qpc, s.captureQpc), e.threadId,
+                              e.code, kind, Sym(s, e.address).c_str());
+                if (e.code == 0xC0000005u)
+                    out << Format(L" (%s %s)", e.param0 == 1 ? L"writing" : e.param0 == 8 ? L"executing" : L"reading",
+                                  Hex(e.param1).c_str());
+                out << L"\n";
+            }
+            out << L"\n";
+        }
+
         if (!s.events.empty()) {
             out << L"Recent events (seconds before the capture)\n";
             const std::size_t start = s.events.size() > 30 ? s.events.size() - 30 : 0;
@@ -709,6 +727,10 @@ namespace dd::helper
             out << Format(L"  %-40.40s %-17S %-14s %s", m.name.c_str(), KindName(m.kind), m.version.c_str(), Hex(m.base).c_str());
             if (!m.modName.empty())
                 out << L"  mod: " << m.modName;
+            if (!m.pdbId.empty())
+                out << L"  pdb: " << m.pdbId;
+            if (!m.sha256.empty())
+                out << L"  sha256: " << m.sha256;
             out << L"\n";
         }
         return out.str();
@@ -861,11 +883,23 @@ namespace dd::helper
                 out << (f ? ", " : "") << Q(Sym(s, ts.stack[f]));
             out << "]}";
         }
-        out << "\n  ],\n  \"modules\": [";
+        out << "\n  ],\n  \"recent_exceptions\": [";
+        for (std::size_t i = 0; i < s.recentExceptions.size(); ++i) {
+            const auto& e = s.recentExceptions[i];
+            out << (i ? "," : "") << "\n    {\"seconds_before\": " << s.Seconds(e.qpc, s.captureQpc)
+                << ", \"thread\": " << e.threadId << ", \"code\": " << Q(Hex(e.code))
+                << ", \"address\": " << Q(Hex(e.address)) << ", \"where\": " << Q(Sym(s, e.address)) << "}";
+        }
+        out << (s.recentExceptions.empty() ? "],\n  \"modules\": [" : "\n  ],\n  \"modules\": [");
         for (std::size_t i = 0; i < s.modules.size(); ++i) {
             const auto& m = s.modules[i];
             out << (i ? "," : "") << "\n    {\"name\": " << Q(m.name) << ", \"kind\": \"" << KindName(m.kind)
-                << "\", \"mod\": " << Q(m.modName) << ", \"version\": " << Q(m.version) << ", \"path\": " << Q(m.realPath) << "}";
+                << "\", \"mod\": " << Q(m.modName) << ", \"version\": " << Q(m.version) << ", \"path\": " << Q(m.realPath);
+            if (!m.pdbId.empty())
+                out << ", \"pdb\": " << Q(m.pdbId);
+            if (!m.sha256.empty())
+                out << ", \"sha256\": " << Q(m.sha256);
+            out << "}";
         }
         out << "\n  ]\n}\n";
         return out.str();

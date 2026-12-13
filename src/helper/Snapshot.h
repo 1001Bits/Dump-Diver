@@ -39,6 +39,8 @@ namespace dd::helper
         std::uint64_t base = 0;
         std::uint64_t size = 0;
         ModuleKind    kind = ModuleKind::kOther;
+        std::wstring  pdbId;     // CodeView RSDS "<GUID>-<age> <pdb>", read from PE debug dir at capture (file version 15)
+        std::wstring  sha256;    // SHA-256 hex digest of suspect/involved plugin DLL on disk (file version 15)
 
         bool Contains(std::uint64_t address) const { return address >= base && address < base + size; }
     };
@@ -381,6 +383,17 @@ namespace dd::helper
         std::vector<StackObject>   stackObjects;  // kCrash: objects its stack points at, nearest first (file version 11)
     };
 
+    // A non-noise first-chance exception seen before the capture (file version 15).
+    struct ExceptionNote
+    {
+        std::uint64_t qpc = 0;
+        std::uint32_t threadId = 0;
+        std::uint32_t code = 0;
+        std::uint64_t address = 0;
+        std::uint64_t param0 = 0;
+        std::uint64_t param1 = 0;
+    };
+
     struct Snapshot
     {
         Game          game = Game::kUnknown;
@@ -423,6 +436,7 @@ namespace dd::helper
         std::vector<LockWait>       lockWaits;     // threads in the game's lock wait, with the lock they wait for
         CrashInfo                   crash;         // kCrash and kGameEnded captures
         std::vector<FileRead>       fileReads;     // files busy threads were reading (freeze captures)
+        std::vector<ExceptionNote>  recentExceptions;  // recent non-noise first-chance exceptions before capture (file version 15)
 
         std::map<std::uint64_t, std::wstring> symbols;       // address -> "module!function+0x12"
         // Game code -> "Class::Function+0x12" from the GameNames file for this build, shown in the text report only; the

@@ -57,8 +57,8 @@ namespace
         { L"sf-hidden-dialog", "hidden_dialog", "DDTestCulprit.dll", "High" },
         // Windows WCT deadlock on Starfield
         { L"sf-deadlock", "deadlock", "DDTestCulprit.dll", "High" },
-        // Starfield crash: access violation in plugin
-        { L"sf-crash-av-plugin", "crash", "DDTestCulprit.dll", "Medium", nullptr, false, "\"game\": \"Starfield\"" },
+        // Starfield crash: access violation in plugin (also verifies live PDB GUID/age + suspect SHA-256 + exception journal)
+        { L"sf-crash-av-plugin", "crash", "DDTestCulprit.dll", "Medium", nullptr, false, "\"pdb\": \"", "\"sha256\": \"" },
         // Starfield crash-logger coexistence: Trainwreck.dll installed via SetUnhandledExceptionFilter must still fire!
         { L"sf-crash-with-trainwreck", "crash", "DDTestCulprit.dll", "Medium", nullptr, false,
           "Trainwreck.dll is loaded too and writes its own crash log after this report", nullptr,

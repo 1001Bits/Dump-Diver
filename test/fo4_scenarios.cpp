@@ -55,8 +55,8 @@ namespace
         { L"fo4-hidden-dialog", "hidden_dialog", "DDTestCulprit.dll", "High" },
         // Windows WCT deadlock
         { L"fo4-deadlock", "deadlock", "DDTestCulprit.dll", "High" },
-        // Fallout 4 crash: access violation in plugin
-        { L"fo4-crash-av-plugin", "crash", "DDTestCulprit.dll", "Medium", nullptr, false, "\"game\": \"Fallout 4\"" },
+        // Fallout 4 crash: access violation in plugin (also verifies live PDB GUID/age + suspect SHA-256 + exception journal)
+        { L"fo4-crash-av-plugin", "crash", "DDTestCulprit.dll", "Medium", nullptr, false, "\"pdb\": \"", "\"sha256\": \"" },
         // Live crash-logger coexistence: Buffout4.dll installed via SetUnhandledExceptionFilter MUST still fire!
         { L"fo4-crash-with-buffout4", "crash", "DDTestCulprit.dll", "Medium", nullptr, false,
           "Buffout4.dll is loaded too and writes its own crash log after this report", nullptr,

@@ -87,11 +87,39 @@ namespace dd::plugin
             --t_depth;
         }
 
+        // Lock-free ring-buffer record of non-noise first-chance exceptions so freezes/crashes that follow
+        // a handled fault show what happened right before. Zero heap allocations, zero locks.
+        void RecordFirstChance(const EXCEPTION_RECORD& record)
+        {
+            Header* shared = g_shared;
+            if (!shared || t_depth)
+                return;
+            const DWORD code = record.ExceptionCode;
+            // Filter out benign debugger / thread-naming / debug-print / RPC status notifications.
+            if (code == 0x406D1388u /*SetThreadName*/ || code == 0x40010006u /*OutputDebugStringA*/ ||
+                code == 0x4001000Au /*OutputDebugStringW*/ || code == EXCEPTION_BREAKPOINT ||
+                code == EXCEPTION_SINGLE_STEP || code == 0x000006BAu || code == 0x000006BFu || code == 0x0000071Au)
+                return;
+            const auto index = static_cast<std::uint64_t>(
+                                   InterlockedIncrement64(reinterpret_cast<volatile LONG64*>(&shared->exceptionIndex))) -
+                               1;
+            ExceptionBreadcrumb& b = shared->exceptions[index % kExceptionCount];
+            b.qpc = Qpc();
+            b.threadId = GetCurrentThreadId();
+            b.code = code;
+            b.address = reinterpret_cast<std::uint64_t>(record.ExceptionAddress);
+            b.param0 = record.NumberParameters >= 1 ? record.ExceptionInformation[0] : 0;
+            b.param1 = record.NumberParameters >= 2 ? record.ExceptionInformation[1] : 0;
+        }
+
         // Heap corruption is only ever delivered to a vectored handler; a stack overflow leaves the later handlers too
         // little stack. Everything else is left to the unhandled-exception filter: a handler in the game or a mod may
         // still take an access violation, and reporting it here would report crashes that never happen.
         LONG CALLBACK FirstChance(EXCEPTION_POINTERS* info)
         {
+            if (!info || !info->ExceptionRecord)
+                return EXCEPTION_CONTINUE_SEARCH;
+            RecordFirstChance(*info->ExceptionRecord);
             const DWORD code = info->ExceptionRecord->ExceptionCode;
             if (code != kHeapCorruption && code != EXCEPTION_STACK_OVERFLOW)
                 return EXCEPTION_CONTINUE_SEARCH;

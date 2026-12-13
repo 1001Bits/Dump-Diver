@@ -604,6 +604,13 @@ namespace dd::helper
                 const Event& e = shared.events[i % kEventCount];
                 snapshot.events.push_back({ e.qpc, static_cast<EventType>(e.type), e.threadId, e.a });
             }
+            const std::uint64_t exTotal = shared.exceptionIndex;
+            const std::uint64_t exFirst = exTotal > kExceptionCount ? exTotal - kExceptionCount : 0;
+            for (std::uint64_t i = exFirst; i < exTotal; ++i) {
+                const ExceptionBreadcrumb& b = shared.exceptions[i % kExceptionCount];
+                if (b.code && b.qpc)
+                    snapshot.recentExceptions.push_back({ b.qpc, b.threadId, b.code, b.address, b.param0, b.param1 });
+            }
         }
 
         bool LooksLikePointer(std::uint64_t value)
@@ -1452,6 +1459,10 @@ namespace dd::helper
             }
         }
         ScanLocks(target.process, snapshot);
+        for (const auto& e : snapshot.recentExceptions) {
+            if (e.address && !snapshot.symbols.count(e.address))
+                snapshot.symbols[e.address] = walker.Symbolize(e.address, snapshot.modules);
+        }
         DescribeLockObjects(target.process, snapshot);
         const std::uint64_t filesStart = Qpc();
         DescribeFileReads(target.process, snapshot);
@@ -1599,7 +1610,14 @@ namespace dd::helper
 
         fs::path FinishReport(const Target& target, Snapshot& snapshot, const fs::path& stem)
         {
-            const Verdict      verdict = Analyze(snapshot);
+            const Verdict verdict = Analyze(snapshot);
+            for (const auto& suspect : verdict.suspects) {
+                if (suspect.module >= 0 && static_cast<std::size_t>(suspect.module) < snapshot.modules.size()) {
+                    Module& m = snapshot.modules[static_cast<std::size_t>(suspect.module)];
+                    if (m.sha256.empty() && !m.realPath.empty())
+                        m.sha256 = FileSha256(m.realPath);
+                }
+            }
             const std::wstring summary = WriteReports(snapshot, verdict, stem);
             fs::path           raw = stem;
             raw += L".ddsnap";
@@ -2086,6 +2104,10 @@ namespace dd::helper
         }
         if (!snapshot.symbols.count(crash.address))
             snapshot.symbols[crash.address] = walker.Symbolize(crash.address, snapshot.modules);
+        for (const auto& e : snapshot.recentExceptions) {
+            if (e.address && !snapshot.symbols.count(e.address))
+                snapshot.symbols[e.address] = walker.Symbolize(e.address, snapshot.modules);
+        }
         DescribeCrashObjects(target.process, snapshot);
         NameGameCode(target.process, snapshot);
 

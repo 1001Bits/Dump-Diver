@@ -9,7 +9,7 @@ namespace dd::helper
     namespace
     {
         constexpr char          kMagic[8] = { 'D', 'D', 'S', 'N', 'A', 'P', '\r', '\n' };
-        constexpr std::uint32_t kVersion = 14;  // 2: FormInfo::problem, 3: lock owners that exited, lock records, 4: WaitChain::confirmed, LockHit read holders, GPU driver events, 5: video memory, 6: job lists, 7: job list watch, 8: lock waits, job list closing entry and job functions, 9: what still points at an overwritten lock, 10: crashes and game exits, 11: what the crashing thread's registers point at, 12: the crashing instruction's bytes, 13: the object a lock belongs to, 14: files busy threads were reading
+        constexpr std::uint32_t kVersion = 15;  // 2: FormInfo::problem, 3: lock owners that exited, lock records, 4: WaitChain::confirmed, LockHit read holders, GPU driver events, 5: video memory, 6: job lists, 7: job list watch, 8: lock waits, job list closing entry and job functions, 9: what still points at an overwritten lock, 10: crashes and game exits, 11: what the crashing thread's registers point at, 12: the crashing instruction's bytes, 13: the object a lock belongs to, 14: files busy threads were reading, 15: module PDB id/SHA-256 and recent first-chance exceptions
         thread_local std::uint32_t t_readVersion = kVersion;
 
         class Writer
@@ -145,6 +145,7 @@ namespace dd::helper
         {
             Field(io, m.name); Field(io, m.path); Field(io, m.realPath); Field(io, m.modName); Field(io, m.version);
             Field(io, m.base); Field(io, m.size); Field(io, m.kind);
+            Since(io, 15, m.pdbId); Since(io, 15, m.sha256);
         }
         template <class IO> void Field(IO& io, Sample& s) { Field(io, s.frames); }
         template <class IO> void Field(IO& io, FormRef& f) { Field(io, f.form); Field(io, f.samples); Field(io, f.offset); }
@@ -227,6 +228,10 @@ namespace dd::helper
             Field(io, f.threadId); Field(io, f.stream); Field(io, f.realPath); Field(io, f.fileSize); Field(io, f.archiveChecked);
             Field(io, f.entries); Field(io, f.pastEnd); Field(io, f.firstPastEnd);
         }
+        template <class IO> void Field(IO& io, ExceptionNote& e)
+        {
+            Field(io, e.qpc); Field(io, e.threadId); Field(io, e.code); Field(io, e.address); Field(io, e.param0); Field(io, e.param1);
+        }
         template <class IO> void Field(IO& io, LockWait& w)
         {
             Field(io, w.threadId); Field(io, w.lockAddress); Field(io, w.forWrite); Field(io, w.share); Field(io, w.readable);
@@ -303,6 +308,7 @@ namespace dd::helper
             Since(io, 8, s.lockWaits);
             Since(io, 10, s.crash);
             Since(io, 14, s.fileReads);
+            Since(io, 15, s.recentExceptions);
         }
     }
 
